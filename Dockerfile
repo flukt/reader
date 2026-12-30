@@ -63,16 +63,18 @@ RUN ./scripts/fetch-fonts.sh || echo "WARNING: не все шрифты скач
 
 # ---------- 3. Сборка APK ----------
 FROM deps AS build
-COPY . .
 
 # gomobile для сборки AAR каталогов (catalog-go); бинарь go install кладёт в ~/go/bin.
 # init обязателен (создаёт $GOPATH/pkg/gomobile), но внутри ставит gobind@latest —
 # поэтому после него переустанавливаем запиненный gobind.
+# Слой намеренно до COPY . . — не зависит от исходников и кэшируется между сборками.
 ENV PATH="/root/go/bin:${PATH}"
 ARG GOMOBILE_VERSION
 RUN go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" \
  && gomobile init \
  && go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
+
+COPY . .
 
 RUN ./gradlew --no-daemon assembleDebug
 
