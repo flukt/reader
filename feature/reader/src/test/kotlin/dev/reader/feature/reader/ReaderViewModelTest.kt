@@ -27,6 +27,10 @@ import dev.reader.feature.reader.pagination.PaginationEngine
 import dev.reader.feature.reader.pagination.SelectionHandle
 import dev.reader.feature.reader.pagination.TapResolver
 import dev.reader.feature.reader.pagination.TextSelection
+import dev.reader.feature.reader.tts.SpeechSynthesizer
+import dev.reader.feature.reader.tts.SpeechSynthesizerFactory
+import dev.reader.feature.reader.tts.TtsEngineInfo
+import dev.reader.feature.reader.tts.UtteranceListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -198,6 +202,40 @@ class ReaderViewModelTest {
         }
     }
 
+    /** Фейк-синтезатор речи: запоминает озвученное, колбэки дёргает вручную. */
+    private class FakeTtsSynthesizer : SpeechSynthesizer {
+        private var currentListener: UtteranceListener? = null
+        val spoken = mutableListOf<Pair<String, String>>()
+        var stopCount = 0
+        var shutdownCount = 0
+
+        override fun setListener(listener: UtteranceListener?) {
+            currentListener = listener
+        }
+
+        override fun speak(utteranceId: String, text: String) {
+            spoken += utteranceId to text
+        }
+
+        override fun stop() {
+            stopCount++
+        }
+
+        override fun shutdown() {
+            shutdownCount++
+        }
+
+        fun complete(utteranceId: String) = currentListener?.onUtteranceCompleted(utteranceId)
+    }
+
+    private class FakeTtsFactory(private val synthesizer: SpeechSynthesizer?) : SpeechSynthesizerFactory {
+        override fun availableEngines(): List<TtsEngineInfo> =
+            if (synthesizer != null) listOf(TtsEngineInfo("fake", "Фейк-движок")) else emptyList()
+
+        override fun create(engineId: String): SpeechSynthesizer? =
+            if (engineId == "fake") synthesizer else null
+    }
+
     /** Провайдер typeface: запоминает запрошенные id шрифтов. */
     private class RecordingTypefaceProvider : BookTypefaceProvider {
         val requested = mutableListOf<String>()
@@ -240,12 +278,14 @@ class ReaderViewModelTest {
         typefaceProvider: BookTypefaceProvider = RecordingTypefaceProvider(),
         onEngineCreated: () -> Unit = {},
         llmFactory: LlmProviderFactory = FakeLlmProviderFactory(null),
+        ttsFactory: SpeechSynthesizerFactory = FakeTtsFactory(null),
     ): ReaderViewModel = ReaderViewModel(
         bookRepository = repo,
         noteRepository = noteRepository,
         documentLoader = FakeLoader(doc),
         fixedLayoutRendererFactory = factory,
         llmProviderFactory = llmFactory,
+        speechSynthesizerFactory = ttsFactory,
         paginationEngineFactory = { _ ->
             onEngineCreated()
             PaginationEngine(measurer)
@@ -748,5 +788,153 @@ class ReaderViewModelTest {
         val prompt = translationPrompt("Hello world", "ru")
         assertTrue(prompt.contains("Hello world"))
         assertTrue(prompt.contains("ru"))
+    }
+
+    // ---------- озвучка главы (TTS, этап 8) ----------
+
+    /**
+     * Документ с длинным текстом из коротких предложений: «С0. С1. С2. ...» —
+     * по 4 символа на предложение; страница VM-сетки (25 символов в строке, 17 строк)
+     * вмещает 425 символов => перелистывание примерно на 107-м предложении.
+     */
+    private val ttsDocument = BookDocument(
+        title = "TTS-книга",
+        chapters = listOf(
+            Chapter(
+                id = "ch-0",
+                title = "Глава 1",
+                blocks = listOf(
+                    Block.Text(listOf(Span((0 until 200).joinToString(" ") { "С$it." }))),
+                ),
+            ),
+            Chapter(id = "ch-1", title = "Глава 2", blocks = listOf(Block.Text(listOf(Span("Финал.")))),),
+        ),
+    )
+
+    private fun ttsViewModel(
+        synthesizer: FakeTtsSynthesizer,
+        doc: BookDocument = ttsDocument,
+    ): Pair<ReaderViewModel, FakeTtsSynthesizer> {
+        val vm = newViewModel(
+            FakeBookRepository(listOf(book)),
+            doc = doc,
+            ttsFactory = FakeTtsFactory(synthesizer),
+        )
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        return vm to synthesizer
+    }
+
+    @Test
+    fun `tts engines come from factory`() = runTest {
+        val (vm, _) = ttsViewModel(FakeTtsSynthesizer())
+        assertEquals(listOf(TtsEngineInfo("fake", "Фейк-движок")), vm.uiState.value.ttsEngines)
+    }
+
+    @Test
+    fun `startTts speaks first sentence and highlights it`() = runTest {
+        val (vm, synth) = ttsViewModel(FakeTtsSynthesizer())
+
+        vm.startTts("fake")
+
+        assertTrue(vm.uiState.value.ttsActive)
+        assertEquals("fake", vm.uiState.value.ttsEngineId)
+        assertEquals(listOf("tts-0" to "С0."), synth.spoken)
+        // Подсветка: первое предложение блока 0 на странице 0.
+        val highlight = vm.uiState.value.ttsHighlight
+        assertNotNull(highlight)
+        assertEquals(0, highlight!!.placedIndex)
+        assertEquals(TextSelection(0, 3), highlight.range) // «С0.» — 3 символа
+    }
+
+    @Test
+    fun `startTts with unknown engine sets error`() = runTest {
+        val (vm, synth) = ttsViewModel(FakeTtsSynthesizer())
+
+        vm.startTts("nope")
+
+        assertFalse(vm.uiState.value.ttsActive)
+        assertTrue(synth.spoken.isEmpty())
+        assertNotNull(vm.uiState.value.ttsError)
+    }
+
+    @Test
+    fun `tts advances pages and highlight with utterances`() = runTest {
+        val (vm, synth) = ttsViewModel(FakeTtsSynthesizer())
+        vm.startTts("fake")
+        assertEquals(0, vm.uiState.value.currentPageIndex)
+
+        // Последовательно завершать utterance: страница сменится, когда дойдём
+        // до предложения на второй странице (сетка: 425 символов на страницу).
+        var index = 0
+        while (vm.uiState.value.currentPageIndex == 0 && index < 300) {
+            synth.complete("tts-$index")
+            index++
+        }
+
+        assertTrue("ожидалось перелистывание страницы", vm.uiState.value.currentPageIndex > 0)
+        assertTrue(vm.uiState.value.ttsActive)
+        assertNotNull("подсветка текущего предложения", vm.uiState.value.ttsHighlight)
+    }
+
+    @Test
+    fun `stopTts releases synthesizer`() = runTest {
+        val (vm, synth) = ttsViewModel(FakeTtsSynthesizer())
+        vm.startTts("fake")
+
+        vm.stopTts()
+
+        assertFalse(vm.uiState.value.ttsActive)
+        assertNull(vm.uiState.value.ttsHighlight)
+        assertEquals(1, synth.stopCount)
+        assertEquals(1, synth.shutdownCount)
+    }
+
+    @Test
+    fun `chapter change stops tts`() = runTest {
+        val (vm, synth) = ttsViewModel(FakeTtsSynthesizer())
+        vm.startTts("fake")
+
+        vm.onChapterSelected(1)
+
+        assertFalse(vm.uiState.value.ttsActive)
+        assertTrue(synth.stopCount >= 1)
+        assertTrue(synth.shutdownCount >= 1)
+    }
+
+    @Test
+    fun `finishing chapter stops tts`() = runTest {
+        // Глава из одного предложения: завершение utterance => остановка сессии.
+        val oneSentenceDoc = BookDocument(
+            title = "Короткая",
+            chapters = listOf(Chapter(id = "ch-0", title = null, blocks = listOf(Block.Text(listOf(Span("Финал.")))))),
+        )
+        val (vm, synth) = ttsViewModel(FakeTtsSynthesizer(), doc = oneSentenceDoc)
+        vm.startTts("fake")
+
+        synth.complete("tts-0")
+
+        assertFalse(vm.uiState.value.ttsActive)
+        assertEquals(1, synth.stopCount)
+    }
+
+    @Test
+    fun `ai disabled stops active tts`() = runTest {
+        val settingsRepo = FakeSettingsRepository(ReaderSettings(aiEnabled = true))
+        val synth = FakeTtsSynthesizer()
+        val vm = newViewModel(
+            FakeBookRepository(listOf(book)),
+            doc = ttsDocument,
+            settingsRepo = settingsRepo,
+            ttsFactory = FakeTtsFactory(synth),
+        )
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        vm.startTts("fake")
+        assertTrue(vm.uiState.value.ttsActive)
+
+        settingsRepo.update { it.copy(aiEnabled = false) }
+
+        assertFalse("озвучка должна останавливаться при выключении ИИ", vm.uiState.value.ttsActive)
     }
 }

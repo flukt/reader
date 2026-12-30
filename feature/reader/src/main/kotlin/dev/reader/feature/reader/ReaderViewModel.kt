@@ -29,6 +29,12 @@ import dev.reader.feature.reader.pagination.TapResolver
 import dev.reader.feature.reader.pagination.TapResolverFactory
 import dev.reader.feature.reader.pagination.TextSelection
 import dev.reader.feature.reader.pagination.wordRangeAt
+import dev.reader.feature.reader.tts.SpeechSynthesizer
+import dev.reader.feature.reader.tts.SpeechSynthesizerFactory
+import dev.reader.feature.reader.tts.TtsEngineInfo
+import dev.reader.feature.reader.tts.TtsSentence
+import dev.reader.feature.reader.tts.TtsSession
+import dev.reader.feature.reader.tts.buildChapterSentences
 import dev.reader.core.domain.repo.BookRepository
 import dev.reader.core.domain.repo.NoteRepository
 import dev.reader.core.domain.repo.SettingsRepository
@@ -96,6 +102,16 @@ data class ReaderUiState(
     val notes: List<Note> = emptyList(),
     /** Перевод выделенного текста (показывается при активном запросе). */
     val translation: TranslationState? = null,
+    /** Доступные движки синтеза речи (меню в читалке; пусто — TTS недоступен). */
+    val ttsEngines: List<TtsEngineInfo> = emptyList(),
+    /** Id текущего движка озвучки (null — ещё не выбирался). */
+    val ttsEngineId: String? = null,
+    /** Идёт озвучка главы. */
+    val ttsActive: Boolean = false,
+    /** Подсветка зачитываемого предложения на текущей странице. */
+    val ttsHighlight: ActiveSelection? = null,
+    /** Ошибка озвучки (движок недоступен/сбой синтеза); показывается тостом-сообщением. */
+    val ttsError: String? = null,
     val error: String? = null,
 )
 
@@ -106,6 +122,7 @@ class ReaderViewModel @Inject constructor(
     private val documentLoader: BookDocumentLoader,
     private val fixedLayoutRendererFactory: FixedLayoutRendererFactory,
     private val llmProviderFactory: LlmProviderFactory,
+    private val speechSynthesizerFactory: SpeechSynthesizerFactory,
     paginationEngineFactory: PaginationEngineFactory,
     tapResolverFactory: TapResolverFactory,
     private val typefaceProvider: BookTypefaceProvider,
@@ -127,6 +144,11 @@ class ReaderViewModel @Inject constructor(
     private var provider: LlmProvider? = null
     private var currentSettings = ReaderSettings()
 
+    // Oзвучка главы: синтезатор и сессия живут до остановки/смены главы/закрытия книги.
+    private var ttsSynthesizer: SpeechSynthesizer? = null
+    private var ttsSession: TtsSession? = null
+    private var lastTtsEngineId: String? = null
+
     // Типографика из настроек: шрифт текста и масштаб. Движок/резолвер пересоздаются
     // при смене шрифта (измеритель должен совпадать со шрифтом рендера — ADR 0001).
     // До первой эмиссии настроек движок не создан: repaginate/onTap его дожидаются,
@@ -138,6 +160,7 @@ class ReaderViewModel @Inject constructor(
     private var geometry: PageGeometry? = null
 
     init {
+        _uiState.update { it.copy(ttsEngines = speechSynthesizerFactory.availableEngines()) }
         viewModelScope.launch {
             settingsRepository.settings.collect { settings ->
                 var typographyChanged = false
@@ -160,6 +183,7 @@ class ReaderViewModel @Inject constructor(
                         provider = null
                         runCatching { active.unload() }
                     }
+                    if (_uiState.value.ttsActive) stopTts() // озвучка доступна только при включённом ИИ
                 }
                 if (typographyChanged) rebuildConfigAndRepaginate()
             }
@@ -296,6 +320,123 @@ class ReaderViewModel @Inject constructor(
         _uiState.update { it.copy(translation = null) }
     }
 
+    fun dismissTtsError() {
+        _uiState.update { it.copy(ttsError = null) }
+    }
+
+    // ---------- озвучка главы (TTS) ----------
+
+    /** Кнопка-динамик: активна — остановить, иначе открыть меню движков (экран решает). */
+    fun toggleTts() {
+        if (_uiState.value.ttsActive) stopTts()
+    }
+
+    /**
+     * Начать озвучку текущей главы указанным движком (null — последний использованный
+     * или первый доступный). Предложения режутся по границам блоков; зачитываемое
+     * предложение подсвечивается, страницы перелистываются автоматически.
+     */
+    fun startTts(engineId: String?) {
+        val engines = _uiState.value.ttsEngines
+        if (engines.isEmpty()) return
+        val engine = engineId ?: lastTtsEngineId ?: engines.first().id
+        stopTts() // предыдущая сессия/синтезатор
+
+        val synthesizer = speechSynthesizerFactory.create(engine)
+        if (synthesizer == null) {
+            _uiState.update { it.copy(ttsError = "Движок синтеза недоступен: $engine") }
+            return
+        }
+
+        val chapter = document?.chapters?.getOrNull(_uiState.value.currentChapterIndex)
+        val sentences = chapter?.let { buildChapterSentences(it) }.orEmpty()
+        if (sentences.isEmpty()) {
+            synthesizer.shutdown()
+            _uiState.update { it.copy(ttsError = "В главе нет текста для озвучки") }
+            return
+        }
+
+        ttsSynthesizer = synthesizer
+        lastTtsEngineId = engine
+        val session = TtsSession(
+            sentences = sentences,
+            synthesizer = synthesizer,
+            onSentenceStarted = ::onTtsSentenceStarted,
+            onFinished = { stopTts() }, // глава дочитана
+            onError = { message ->
+                _uiState.update { it.copy(ttsError = message) }
+                stopTts()
+            },
+        )
+        ttsSession = session
+        _uiState.update {
+            it.copy(
+                ttsActive = true,
+                ttsEngineId = engine,
+                ttsError = null,
+                selection = null, // оверлей выделения не должен перекрываться подсветкой
+            )
+        }
+        session.start()
+    }
+
+    /** Остановить озвучку и освободить синтезатор. */
+    fun stopTts() {
+        ttsSession?.stop()
+        ttsSession = null
+        ttsSynthesizer?.setListener(null)
+        runCatching { ttsSynthesizer?.shutdown() }
+        ttsSynthesizer = null
+        _uiState.update { it.copy(ttsActive = false, ttsHighlight = null) }
+    }
+
+    /** Старт предложения: перелистнуть страницу при необходимости и подсветить диапазон. */
+    private fun onTtsSentenceStarted(sentence: TtsSentence) {
+        val state = _uiState.value
+        val chapter = document?.chapters?.getOrNull(state.currentChapterIndex) ?: return
+        val block = chapter.blocks.getOrNull(sentence.blockIndex) ?: return
+
+        // Страница, содержащая начало предложения (блок может резаться между страницами).
+        val pages = pagesByChapter[state.currentChapterIndex].orEmpty()
+        val targetPage = pages.indexOfFirst { page ->
+            page.blocks.any { placed ->
+                placed.block === block &&
+                    placed.charStartInBlock < sentence.charEndExclusive &&
+                    placed.charEndInBlock > sentence.charStart
+            }
+        }
+        if (targetPage >= 0 && targetPage != state.currentPageIndex) updatePage(targetPage)
+        updateTtsHighlight()
+    }
+
+    /** Диапазон зачитываемого предложения в координатах размещённого блока текущей страницы. */
+    private fun updateTtsHighlight() {
+        val sentence = ttsSession?.currentSentence
+        val page = _uiState.value.page
+        val chapter = document?.chapters?.getOrNull(_uiState.value.currentChapterIndex)
+        if (sentence == null || page == null || chapter == null) {
+            _uiState.update { it.copy(ttsHighlight = null) }
+            return
+        }
+        val block = chapter.blocks.getOrNull(sentence.blockIndex) ?: run {
+            _uiState.update { it.copy(ttsHighlight = null) }
+            return
+        }
+        val placedIndex = page.blocks.indexOfFirst { placed ->
+            placed.block === block &&
+                placed.charStartInBlock < sentence.charEndExclusive &&
+                placed.charEndInBlock > sentence.charStart
+        }
+        if (placedIndex < 0) {
+            _uiState.update { it.copy(ttsHighlight = null) }
+            return
+        }
+        val placed = page.blocks[placedIndex]
+        val from = maxOf(sentence.charStart, placed.charStartInBlock) - placed.charStartInBlock
+        val until = minOf(sentence.charEndExclusive, placed.charEndInBlock) - placed.charStartInBlock
+        _uiState.update { it.copy(ttsHighlight = ActiveSelection(placedIndex, TextSelection(from, until))) }
+    }
+
     /** Вызывается экраном после измерения геометрии (размер и плотность экрана). */
     fun onPageGeometryChanged(widthPx: Int, heightPx: Int, density: Float) {
         geometry = PageGeometry(widthPx, heightPx, density)
@@ -322,6 +463,7 @@ class ReaderViewModel @Inject constructor(
 
     fun onChapterSelected(index: Int) {
         if (index == _uiState.value.currentChapterIndex) return
+        stopTts() // озвучка привязана к главе
         _uiState.update {
             it.copy(currentChapterIndex = index, currentPageIndex = 0, footnotePopup = null, selection = null)
         }
@@ -538,6 +680,7 @@ class ReaderViewModel @Inject constructor(
 
     override fun onCleared() {
         closeFixedRenderer()
+        stopTts()
         super.onCleared()
     }
 

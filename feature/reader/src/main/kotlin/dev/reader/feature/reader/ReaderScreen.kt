@@ -24,17 +24,22 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -157,6 +162,42 @@ fun ReaderScreen(
                             )
                         }
                     }
+                    // Озвучка главы (TTS): видна при включённом ИИ и наличии движков.
+                    // Тап: идёт озвучка — остановить; иначе меню выбора движка.
+                    if (state.aiEnabled && state.ttsEngines.isNotEmpty()) {
+                        var ttsMenuExpanded by remember { mutableStateOf(false) }
+                        Box {
+                            IconButton(
+                                onClick = {
+                                    if (state.ttsActive) viewModel.stopTts() else ttsMenuExpanded = true
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = if (state.ttsActive) "Остановить озвучку" else "Озвучить главу",
+                                    tint = if (state.ttsActive) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        LocalContentColor.current
+                                    },
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = ttsMenuExpanded,
+                                onDismissRequest = { ttsMenuExpanded = false },
+                            ) {
+                                state.ttsEngines.forEach { engine ->
+                                    DropdownMenuItem(
+                                        text = { Text(engine.displayName) },
+                                        onClick = {
+                                            viewModel.startTts(engine.id)
+                                            ttsMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
                 },
             )
 
@@ -178,12 +219,37 @@ fun ReaderScreen(
                     fontFamilyId = fontFamilyId,
                     fontScale = fontScale,
                     selection = state.selection,
+                    ttsHighlight = state.ttsHighlight,
                     onBlockTap = { placedIndex, x, y -> viewModel.onTap(placedIndex, x, y) },
                     onBlockLongPress = { placedIndex, x, y -> viewModel.onTextLongPress(placedIndex, x, y) },
                     onBlockPositioned = { index, offset ->
                         blockOffsets.value = blockOffsets.value + (index to offset)
                     },
                 )
+            }
+
+            // Ошибка озвучки: ненавязчивая плашка над навигацией, закрывается крестиком.
+            state.ttsError?.let { message ->
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                        )
+                        TextButton(onClick = viewModel::dismissTtsError) { Text("Закрыть") }
+                    }
+                }
             }
 
             PageControls(
@@ -553,6 +619,7 @@ private fun PageContent(
     fontFamilyId: String,
     fontScale: Float,
     selection: ActiveSelection?,
+    ttsHighlight: ActiveSelection?,
     onBlockTap: (Int, Float, Float) -> Unit,
     onBlockLongPress: (Int, Float, Float) -> Unit,
     onBlockPositioned: (Int, Offset) -> Unit,
@@ -564,14 +631,25 @@ private fun PageContent(
             .verticalScroll(rememberScrollState()),
     ) {
         page.blocks.forEachIndexed { index, placed ->
-            // Подсветка выделения: диапазон в координатах текста блока → срез внутри слайса страницы.
-            val highlightInSlice = selection
-                ?.takeIf { it.placedIndex == index && placed.block is Block.Text }
-                ?.let { sel ->
-                    val from = maxOf(sel.range.charStart, placed.charStartInBlock)
-                    val until = minOf(sel.range.charEnd, placed.charEndInBlock)
-                    if (from < until) IntRange(from - placed.charStartInBlock, until - placed.charStartInBlock - 1) else null
-                }
+            // Подсветки: диапазон в координатах текста блока → срез внутри слайса страницы.
+            // Выделение и зачитываемое предложение TTS — разные стили; выделение приоритетнее.
+            val isText = placed.block is Block.Text
+            fun sliceRange(sel: ActiveSelection?): IntRange? {
+                if (sel == null || sel.placedIndex != index || !isText) return null
+                val from = maxOf(sel.range.charStart, placed.charStartInBlock)
+                val until = minOf(sel.range.charEnd, placed.charEndInBlock)
+                return if (from < until) IntRange(from - placed.charStartInBlock, until - placed.charStartInBlock - 1) else null
+            }
+            val selectionRange = sliceRange(selection)
+            val ttsRange = if (selectionRange == null) sliceRange(ttsHighlight) else null
+            val highlightStyle = when {
+                selectionRange != null -> SpanStyle(background = MaterialTheme.colorScheme.primaryContainer)
+                ttsRange != null -> SpanStyle(
+                    background = MaterialTheme.colorScheme.tertiaryContainer,
+                    fontWeight = FontWeight.Bold, // зачитываемое предложение — другим цветом и жирным
+                )
+                else -> null
+            }
             BlockContent(
                 block = placed.block,
                 charStartInBlock = placed.charStartInBlock,
@@ -580,9 +658,10 @@ private fun PageContent(
                 tableRowCount = if (placed.block is Block.Table) placed.lineCount else Int.MAX_VALUE,
                 // Тап по тексту: резолвим в span; сноска открывается попапом.
                 // Координаты локальны блоку — pointerInput висит на самом блоке.
-                onTap = if (placed.block is Block.Text) { x, y -> onBlockTap(index, x, y) } else null,
-                onLongPress = if (placed.block is Block.Text) { x, y -> onBlockLongPress(index, x, y) } else null,
-                highlightRange = highlightInSlice,
+                onTap = if (isText) { x, y -> onBlockTap(index, x, y) } else null,
+                onLongPress = if (isText) { x, y -> onBlockLongPress(index, x, y) } else null,
+                highlightRange = selectionRange ?: ttsRange,
+                highlightStyle = highlightStyle,
                 onPositioned = { offset -> onBlockPositioned(index, offset) },
                 fontFamilyId = fontFamilyId,
                 fontScale = fontScale,
@@ -611,17 +690,13 @@ private fun BlockContent(
     onTap: ((Float, Float) -> Unit)? = null,
     onLongPress: ((Float, Float) -> Unit)? = null,
     highlightRange: IntRange? = null,
+    highlightStyle: SpanStyle? = null,
     onPositioned: ((Offset) -> Unit)? = null,
     fontFamilyId: String = "jetbrains_mono_nerd",
     fontScale: Float = 1.0f,
 ) {
     when (block) {
         is Block.Text -> {
-            val highlightStyle = if (highlightRange != null) {
-                SpanStyle(background = MaterialTheme.colorScheme.primaryContainer)
-            } else {
-                null
-            }
             Box(
                 modifier = Modifier.onGloballyPositioned { coords ->
                     onPositioned?.invoke(coords.positionInWindow())
