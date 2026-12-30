@@ -52,7 +52,8 @@ android {
 
 // ---------- gomobile: сборка AAR из каталога catalog-go ----------
 val goDir = rootProject.projectDir.resolve("catalog-go")
-val catalogAar = layout.projectDirectory.file("libs/reader-catalog.aar")
+// Простой File (не Property) — путь стабилен на время конфигурации проекта.
+val catalogAar = file("libs/reader-catalog.aar")
 
 val gomobileBind = tasks.register("gomobileBind", Exec::class.java) {
     description = "Собирает AAR каталогов из catalog-go через gomobile bind"
@@ -75,7 +76,7 @@ val gomobileBind = tasks.register("gomobileBind", Exec::class.java) {
         // Префикс Java-пакета: без него gobind сгенерирует пакет только по имени
         // Go-пакета («bind»). С префиксом — dev.reader.catalog.bind.Bind.
         "-javapkg=dev.reader.catalog",
-        "-output=${catalogAar.get().asFile.absolutePath}",
+        "-output=${catalogAar.absolutePath}",
         "./bind",
     )
 }
@@ -100,7 +101,8 @@ dependencies {
     implementation(project(":bookio:djvu"))
     implementation(project(":ai:api"))
     // Локальная нейросеть — только в флейворе full (требование лёгкости lite-сборки).
-    fullImplementation(project(":ai:local-llama"))
+    // В Kotlin DSL flavor-конфигурации вызываются строкой.
+    "fullImplementation"(project(":ai:local-llama"))
 
     // AAR, генерируемый таском :app:gomobileBind из catalog-go.
     implementation(files(catalogAar))
