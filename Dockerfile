@@ -82,8 +82,9 @@ RUN ./gradlew --no-daemon assembleDebug
 
 # ---------- 4. Тесты: Kotlin unit-тесты + Go-тесты, гейт покрытия Kover ----------
 # `test` покрывает и Android-модули (unit-тесты всех вариантов), и чистые JVM-модули.
+# --continue: прогонять все тесты даже при падениях — все ошибки за один итерацию.
 FROM build AS test
-RUN ./gradlew --no-daemon test koverVerify \
+RUN ./gradlew --no-daemon --continue test koverVerify \
  && cd catalog-go && go vet ./... && go test -race -coverprofile=coverage.out ./...
 
 # ---------- 5. Артефакты ----------

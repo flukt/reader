@@ -54,19 +54,19 @@ class LibrarySortingTest {
     @Test
     fun `sort by author ascending`() {
         val ids = books.sortedBy(SortOrder.AUTHOR_ASC).map { it.id }
-        assertEquals(listOf("3", "1", "2"), ids) // Роулинг, Толстой, Пушкин — по алфавиту
+        assertEquals(listOf("2", "3", "1"), ids) // Пушкин, Роулинг, Толстой — по алфавиту
     }
 
     @Test
     fun `sort by author descending`() {
         val ids = books.sortedBy(SortOrder.AUTHOR_DESC).map { it.id }
-        assertEquals(listOf("2", "1", "3"), ids)
+        assertEquals(listOf("1", "3", "2"), ids) // Толстой, Роулинг, Пушкин
     }
 
     @Test
     fun `sort by title ascending`() {
         val ids = books.sortedBy(SortOrder.TITLE_ASC).map { it.id }
-        assertEquals(listOf("2", "3", "1"), ids) // Капитанская, Гарри, Война
+        assertEquals(listOf("1", "3", "2"), ids) // Война, Гарри, Капитанская
     }
 
     @Test
@@ -83,8 +83,9 @@ class LibrarySortingTest {
 
     @Test
     fun `apply combines filter and sort`() {
-        // Фильтр по автору "о" (Толстой, Роулинг) + сортировка по автору.
-        val result = books.apply(LibraryQuery(search = "о", sort = SortOrder.AUTHOR_ASC))
-        assertEquals(listOf("3", "1"), result.map { it.id })
+        // Фильтр по «у» находит Пушкина и Роулинг (в заголовках «у» нет),
+        // затем сортировка по автору: Пушкин < Роулинг.
+        val result = books.apply(LibraryQuery(search = "у", sort = SortOrder.AUTHOR_ASC))
+        assertEquals(listOf("2", "3"), result.map { it.id })
     }
 }
