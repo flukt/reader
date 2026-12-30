@@ -31,19 +31,10 @@ import org.jsoup.parser.Parser
 internal class EpubDocumentParser(private val archive: EpubArchive) {
 
     fun parse(): BookDocument {
-        val containerXml = archive.readText(CONTAINER_PATH)
-            ?: error("EPUB без META-INF/container.xml — файл повреждён или не является EPUB")
-        val opfPath = Jsoup.parse(containerXml, "", Parser.xmlParser())
-            .getElementsByTag("rootfile")
-            .firstOrNull()
-            ?.attr("full-path")
-            ?.ifBlank { error("container.xml: rootfile без full-path") }
-            ?: error("container.xml: rootfile не найден")
-
-        val opfXml = archive.readText(opfPath) ?: error("OPF не найден: $opfPath")
-        val opf = Jsoup.parse(opfXml, "", Parser.xmlParser())
+        val (opf, opfPath) = readRootOpf()
 
         val title = opf.findDc("title")?.text()?.trim().orEmpty()
+        val authors = opf.dcCreators()
         val manifest = opf.manifestItems()
         val spineOrder = opf.spineIdrefs()
 
@@ -68,14 +59,48 @@ internal class EpubDocumentParser(private val archive: EpubArchive) {
             footnotes.putAll(chapterFootnotes)
         }
 
-        return BookDocument(title = title, chapters = chapters, footnotes = footnotes)
+        return BookDocument(title = title, authors = authors, chapters = chapters, footnotes = footnotes)
+    }
+
+    /**
+     * Лёгкое извлечение метаданных: container.xml → OPF → dc:title + все dc:creator.
+     * Тело книги (главы, CSS, ресурсы) не читается.
+     */
+    fun parseMetadata(): BookDocument {
+        val (opf, _) = readRootOpf()
+        return BookDocument(
+            title = opf.findDc("title")?.text()?.trim().orEmpty(),
+            authors = opf.dcCreators(),
+            chapters = emptyList(),
+        )
     }
 
     // ---------- OPF ----------
 
+    /** container.xml → путь к rootfile → OPF-элемент; бросает исключение на повреждённом EPUB. */
+    private fun readRootOpf(): Pair<Element, String> {
+        val containerXml = archive.readText(CONTAINER_PATH)
+            ?: error("EPUB без META-INF/container.xml — файл повреждён или не является EPUB")
+        val opfPath = Jsoup.parse(containerXml, "", Parser.xmlParser())
+            .getElementsByTag("rootfile")
+            .firstOrNull()
+            ?.attr("full-path")
+            ?.ifBlank { error("container.xml: rootfile без full-path") }
+            ?: error("container.xml: rootfile не найден")
+
+        val opfXml = archive.readText(opfPath) ?: error("OPF не найден: $opfPath")
+        return Jsoup.parse(opfXml, "", Parser.xmlParser()) to opfPath
+    }
+
     private fun Element.findDc(tag: String): Element? = getAllElements().firstOrNull {
         it.tagName() == tag || it.tagName().endsWith(":$tag")
     }
+
+    /** Все dc:creator (несколько авторов); пустые записи отбрасываются. */
+    private fun Element.dcCreators(): List<String> = getAllElements()
+        .filter { it.tagName() == "creator" || it.tagName().endsWith(":creator") }
+        .map { it.text().trim() }
+        .filter { it.isNotEmpty() }
 
     private fun Element.manifestItems(): Map<String, Element> =
         getAllElements()

@@ -2,6 +2,7 @@ package dev.reader.bookio.epub
 
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.BookDocument
+import dev.reader.bookio.api.model.Chapter
 import dev.reader.bookio.api.model.TextAlign
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -89,6 +90,64 @@ class EpubDocumentParserTest {
     @Test
     fun `parses title from opf metadata`() {
         assertEquals("Тестовая книга", document.title)
+    }
+
+    // ---------- метаданные (этап 6) ----------
+
+    @Test
+    fun `full parse fills authors from all dc creators`() {
+        val opf = contentOpf.replace(
+            "<dc:creator>Автор Т.</dc:creator>",
+            "<dc:creator>Первый Автор</dc:creator>\n<dc:creator>  </dc:creator>\n<dc:creator>Второй Автор</dc:creator>",
+        )
+        val doc = parseWithOpf(opf)
+        assertEquals(listOf("Первый Автор", "Второй Автор"), doc.authors) // пустой creator отброшен
+    }
+
+    @Test
+    fun `parseMetadata extracts title and authors without reading chapters`() {
+        val opf = contentOpf.replace(
+            "<dc:creator>Автор Т.</dc:creator>",
+            "<dc:creator>Иванов И.</dc:creator>\n<dc:creator>Петров П.</dc:creator>",
+        )
+        // Чтение любой главы — ошибка: parseMetadata не должен до них доходить.
+        val archive = object : EpubArchive {
+            override fun readText(path: String): String? = when (path) {
+                "META-INF/container.xml" -> containerXml
+                "OEBPS/content.opf" -> opf
+                else -> error("глава не должна читаться при извлечении метаданных: $path")
+            }
+
+            override fun readBytes(path: String): ByteArray? = null
+        }
+        val doc = EpubDocumentParser(archive).parseMetadata()
+        assertEquals("Тестовая книга", doc.title)
+        assertEquals(listOf("Иванов И.", "Петров П."), doc.authors)
+        assertEquals(emptyList<Chapter>(), doc.chapters)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun `parseMetadata fails on archive without container`() {
+        val empty = object : EpubArchive {
+            override fun readText(path: String): String? = null
+            override fun readBytes(path: String): ByteArray? = null
+        }
+        EpubDocumentParser(empty).parseMetadata()
+    }
+
+    /** Парсит EPUB с заданным OPF (глава — минимальная). */
+    private fun parseWithOpf(opf: String): BookDocument {
+        val archive = object : EpubArchive {
+            private val entries = mapOf(
+                "META-INF/container.xml" to containerXml,
+                "OEBPS/content.opf" to opf,
+                "OEBPS/chapter1.xhtml" to "<html><body><p>Текст.</p></body></html>",
+            )
+
+            override fun readText(path: String): String? = entries[path]
+            override fun readBytes(path: String): ByteArray? = null
+        }
+        return EpubDocumentParser(archive).parse()
     }
 
     @Test

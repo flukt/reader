@@ -27,4 +27,12 @@ class Fb2Parser : BookParser {
                 throw UnsupportedOperationException("FB2 из content-URI: ожидается путь к файлу (кэш SAF)")
         }
     }
+
+    override fun parseMetadata(source: BookSource): BookDocument {
+        return when (source) {
+            is BookSource.FilePath -> Fb2DocumentParser.parseMetadata(File(source.path).readText())
+            is BookSource.ContentUri ->
+                throw UnsupportedOperationException("FB2 из content-URI: ожидается путь к файлу (кэш SAF)")
+        }
+    }
 }

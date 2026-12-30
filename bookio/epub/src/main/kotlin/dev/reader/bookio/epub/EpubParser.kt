@@ -23,4 +23,15 @@ class EpubParser : BookParser {
                 throw UnsupportedOperationException("EPUB из content-URI: ожидается путь к файлу (кэш SAF)")
         }
     }
+
+    override fun parseMetadata(source: BookSource): BookDocument {
+        return when (source) {
+            is BookSource.FilePath ->
+                ZipFileEpubArchive(File(source.path)).use { archive ->
+                    EpubDocumentParser(archive).parseMetadata()
+                }
+            is BookSource.ContentUri ->
+                throw UnsupportedOperationException("EPUB из content-URI: ожидается путь к файлу (кэш SAF)")
+        }
+    }
 }

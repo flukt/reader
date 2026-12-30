@@ -10,6 +10,8 @@ enum class TextAlign { LEFT, CENTER, RIGHT, JUSTIFY }
  */
 data class BookDocument(
     val title: String,
+    /** Авторы книги (EPUB dc:creator / FB2 <author>); пустой список — если не извлечены. */
+    val authors: List<String> = emptyList(),
     val chapters: List<Chapter>,
     /** Сноски книги по идентификаторам; span'ы ссылаются сюда через [Span.footnoteId]. */
     val footnotes: Map<String, Footnote> = emptyMap(),

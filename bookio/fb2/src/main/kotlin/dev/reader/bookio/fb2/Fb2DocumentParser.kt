@@ -8,6 +8,7 @@ import dev.reader.bookio.api.model.Footnote
 import dev.reader.bookio.api.model.Span
 import java.util.Base64
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
@@ -33,8 +34,8 @@ internal object Fb2DocumentParser {
     fun parse(xml: String, externalImageReader: ((String) -> ByteArray?)? = null): BookDocument {
         val doc = Jsoup.parse(xml, "", Parser.xmlParser())
 
-        val title = doc.getElementsByTag("book-title").firstOrNull()?.text()?.trim()
-            ?: doc.getElementsByTag("section-title").firstOrNull()?.text()?.trim().orEmpty()
+        val title = doc.bookTitle()
+        val authors = doc.authors()
 
         // Первый проход: все сноски и binary-изображения документа (могут лежать внутри секций).
         val footnotes = mutableMapOf<String, Footnote>()
@@ -63,8 +64,39 @@ internal object Fb2DocumentParser {
             else emptyList()
         }
 
-        return BookDocument(title = title, chapters = chapters, footnotes = footnotes)
+        return BookDocument(title = title, authors = authors, chapters = chapters, footnotes = footnotes)
     }
+
+    /**
+     * Лёгкое извлечение метаданных: <description> → book-title/section-title + <author>.
+     * Тело книги (секции, сноски, binary-изображения) не разбирается.
+     */
+    fun parseMetadata(xml: String): BookDocument {
+        val doc = Jsoup.parse(xml, "", Parser.xmlParser())
+        return BookDocument(
+            title = doc.bookTitle(),
+            authors = doc.authors(),
+            chapters = emptyList(),
+        )
+    }
+
+    /** Название книги: book-title, иначе section-title (FB2-жанры без <description>). */
+    private fun Document.bookTitle(): String =
+        getElementsByTag("book-title").firstOrNull()?.text()?.trim()
+            ?: getElementsByTag("section-title").firstOrNull()?.text()?.trim().orEmpty()
+
+    /**
+     * Авторы из <author> в <description>: поля first/middle/last-name и nickname
+     * склеиваются через пробел (пустые пропускаются); несколько <author> —
+     * несколько записей. Если тегов нет — прямой текст <author> (нестандартный FB2).
+     */
+    private fun Document.authors(): List<String> =
+        getElementsByTag("author").mapNotNull { author ->
+            val parts = listOf("first-name", "middle-name", "last-name", "nickname")
+                .mapNotNull { tag -> author.getElementsByTag(tag).firstOrNull()?.text()?.trim()?.ifBlank { null } }
+            val fullName = if (parts.isEmpty()) author.text().trim() else parts.joinToString(" ")
+            fullName.ifBlank { null }
+        }
 
     private fun blocksFrom(
         element: Element,

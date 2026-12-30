@@ -11,6 +11,7 @@ import dagger.hilt.components.SingletonComponent
 import dev.reader.app.catalog.GoCatalogBackend
 import dev.reader.app.loader.ContentUriCache
 import dev.reader.app.loader.FileBookDocumentLoader
+import dev.reader.app.loader.ParserMetadataExtractor
 import dev.reader.bookio.api.loader.BookDocumentLoader
 import dev.reader.bookio.api.parser.ParserRegistry
 import dev.reader.bookio.api.render.CompositeFixedLayoutRendererFactory
@@ -22,6 +23,7 @@ import dev.reader.bookio.pdf.PdfFixedLayoutRendererFactory
 import dev.reader.core.data.download.WorkManagerDownloadManager
 import dev.reader.core.data.repo.BookRepositoryImpl
 import dev.reader.core.data.settings.DataStoreSettingsRepository
+import dev.reader.core.domain.metadata.BookMetadataExtractor
 import dev.reader.core.domain.repo.BookRepository
 import dev.reader.core.domain.repo.CatalogRepository
 import dev.reader.core.domain.repo.DownloadManager
@@ -75,6 +77,11 @@ object AppProvidersModule {
     fun bookDocumentLoader(registry: ParserRegistry, contentUriCache: ContentUriCache): BookDocumentLoader =
         FileBookDocumentLoader(registry, contentUriCache)
 
+    @Provides
+    @Singleton
+    fun bookMetadataExtractor(registry: ParserRegistry, contentUriCache: ContentUriCache): BookMetadataExtractor =
+        ParserMetadataExtractor(registry, contentUriCache)
+
     /**
      * Фабрика рендереров фиксированных форматов: PDF — встроенный PdfRenderer;
      * DJVU — заглушка с понятной ошибкой (DjVuLibre — GPL, решение отложено в ADR).
@@ -107,6 +114,8 @@ object AppProvidersModule {
 
     @Provides
     @Singleton
-    fun importBookUseCase(bookRepository: BookRepository): ImportBookUseCase =
-        ImportBookUseCase(bookRepository)
+    fun importBookUseCase(
+        bookRepository: BookRepository,
+        metadataExtractor: BookMetadataExtractor,
+    ): ImportBookUseCase = ImportBookUseCase(bookRepository, metadataExtractor)
 }

@@ -9,8 +9,12 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# Сгенерированный gomobile AAR (собирается таском :app:gomobileBind)
+# Сгенерированный gomobile AAR и sources-jar (таск :app:gomobileBind)
 app/libs/*.aar
+app/libs/*.jar
+
+# Экспорт схем Room (генерируется компиляцией)
+core/data/schemas/
 
 # Скачанные шрифты (восстанавливаются scripts/fetch-fonts.sh)
 core/designsystem/src/main/res/font/*.ttf

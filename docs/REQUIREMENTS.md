@@ -14,7 +14,7 @@
 | 7 | Всплывающие подсказки по тапу на сноску (без перехода в конец книги) | ✅ | `Span.footnoteId` → `TapResolver` → `FootnotePopup` (Dialog); хит-тестинг по метрикам StaticLayout (`TextMeasurer.charOffsetAt`), координаты локальны блоку; разрыв блоков по словам — символьные слайсы страниц тайлятся по тексту ровно один раз; типографика — единый источник `ReaderTypography`; тесты `TapResolverTest`, `PaginationEngineTest`, `TextSlicingTest`, `ReaderViewModelTest` |
 | 8 | Библиотека: поиск | ✅ | `LibraryViewModel.onSearchChange` + доменная фильтрация; тесты |
 | 9 | Библиотека: сортировка по авторам | ✅ | `SortOrder.AUTHOR_ASC/DESC` (+ по названию/дате); тесты `LibrarySortingTest`, `LibraryViewModelTest` |
-| 10 | Добавление книг из внешних источников | 🟡 | SAF-импорт (`ImportBookUseCase`) + открытие импортированных книг (кэш-копия content-URI → файл, `ContentUriCache`); тесты; извлечение метаданных из файла — TODO |
+| 10 | Добавление книг из внешних источников | ✅ | SAF-импорт (`ImportBookUseCase`) + открытие импортированных книг (кэш-копия content-URI → файл, `ContentUriCache`); извлечение метаданных при импорте (`BookMetadataExtractor` → лёгкий путь парсеров: EPUB OPF / FB2 description; fallback на имя файла); тесты |
 | 11 | Поиск по базам flibusta.site / z-library.sk / libgen.gl | ✅ | Go-адаптеры + httpclient + bind-тесты на фикстурах реальных страниц (`catalog-go/internal/*/testdata/`): flibusta/libgen.gl сверены с живым сайтом (30.12.2026), z-library — по Wayback-снапшотам + детект WAF DiamWall (живая проверка отложена) |
 | 12 | Добавить автора/книгу из каталога в библиотеку и скачать | ✅ | `AddCatalogBookUseCase` + `DownloadWorker`/`DownloadCoordinator`/`BookDownloader` (core:data): resume через Range/.part, распаковка однофайлового zip (fb2 от flibusta), прогресс через WorkManager, перерешение ссылки при HTML-ответе; тесты на MockWebServer. Отображение статуса загрузки в UI библиотеки — следующий шаг |
 | 13 | Подключаемая читалка на локальной LLM | ✅ | `LlmProvider`/фабрики, RemoteLlmProvider (SSE) с тестами; LocalLlamaProvider + JNI-слой llama.cpp v1.2.0 (externalNativeBuild, ABI arm64/x86_64, pull-based стриминг, отмена, maxTokens); тесты на фейках `LlamaNative`. GPU-оффлоад и chat-template — отдельные работы |
@@ -31,6 +31,6 @@
    DJVU отложен: DjVuLibre — GPL v2+, нужно решение по лицензии (ADR) + JNI-слой.
 4. ✅ llama.cpp JNI для LocalLlamaProvider (externalNativeBuild; v1.2.0, ABI arm64/x86_64).
 5. ✅ Точный hit-testing сносок по метрикам StaticLayout; разрыв блоков по словам.
-6. Извлечение метаданных при импорте (название/авторы из OPF/FB2).
+6. ✅ Извлечение метаданных при импорте (название/авторы из OPF/FB2).
 7. Настройки: выбор темы/шрифта/масштаба, управление источниками каталогов (базовые URL), флаг ИИ.
 8. UI-тесты (Compose) и instrumented-тесты Room; повышение гейта покрытия.

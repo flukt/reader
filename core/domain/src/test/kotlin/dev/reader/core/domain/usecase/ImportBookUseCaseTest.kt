@@ -1,5 +1,7 @@
 package dev.reader.core.domain.usecase
 
+import dev.reader.core.domain.metadata.BookMetadata
+import dev.reader.core.domain.metadata.BookMetadataExtractor
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
 import dev.reader.core.domain.repo.BookRepository
@@ -23,6 +25,22 @@ class ImportBookUseCaseTest {
         override suspend fun delete(id: String) { saved.removeAll { it.id == id } }
         override suspend fun updateProgress(id: String, percent: Int) = Unit
         override suspend fun markOpened(id: String, atEpochMs: Long) = Unit
+    }
+
+    /** Фейковый экстрактор метаданных: фиксированный результат или исключение. */
+    private class FakeExtractor(
+        private val result: BookMetadata?,
+        private val error: Exception? = null,
+    ) : BookMetadataExtractor {
+        var lastLocation: String? = null
+        var lastFileName: String? = null
+
+        override suspend fun extract(location: String, fileName: String): BookMetadata? {
+            lastLocation = location
+            lastFileName = fileName
+            error?.let { throw it }
+            return result
+        }
     }
 
     @Test
@@ -59,5 +77,71 @@ class ImportBookUseCaseTest {
         val useCase = ImportBookUseCase(FakeBookRepository(), idGenerator = { "id" })
         val book = useCase("/storage/book.txt", "book.txt")
         assertEquals(BookFormat.UNKNOWN, book.format)
+    }
+
+    // ---------- извлечение метаданных (этап 6) ----------
+
+    @Test
+    fun `metadata from extractor wins over file name`() = runTest {
+        val books = FakeBookRepository()
+        val extractor = FakeExtractor(BookMetadata("Война и мир", listOf("Лев Толстой")))
+        val useCase = ImportBookUseCase(books, metadataExtractor = extractor, idGenerator = { "id" })
+
+        val book = useCase("/storage/emulated/0/Download/book.fb2", "book.fb2")
+
+        assertEquals("Война и мир", book.title)
+        assertEquals(listOf("Лев Толстой"), book.authors)
+        assertEquals(BookFormat.FB2, book.format) // формат — всё равно из имени файла
+        assertEquals("/storage/emulated/0/Download/book.fb2", extractor.lastLocation)
+        assertEquals("book.fb2", extractor.lastFileName)
+        assertEquals(listOf(book), books.saved) // один upsert
+    }
+
+    @Test
+    fun `extractor failure falls back to file name`() = runTest {
+        val useCase = ImportBookUseCase(
+            FakeBookRepository(),
+            metadataExtractor = FakeExtractor(null, error = IllegalStateException("битый файл")),
+            idGenerator = { "id" },
+        )
+        val book = useCase("/storage/book.epub", "book.epub")
+        assertEquals("book", book.title)
+        assertEquals(emptyList<String>(), book.authors)
+    }
+
+    @Test
+    fun `null metadata falls back to file name`() = runTest {
+        val useCase = ImportBookUseCase(
+            FakeBookRepository(),
+            metadataExtractor = FakeExtractor(null), // формат без метаданных (PDF/DJVU)
+            idGenerator = { "id" },
+        )
+        val book = useCase("/storage/book.pdf", "book.pdf")
+        assertEquals("book", book.title)
+        assertEquals(emptyList<String>(), book.authors)
+    }
+
+    @Test
+    fun `blank metadata title falls back to file name`() = runTest {
+        val useCase = ImportBookUseCase(
+            FakeBookRepository(),
+            metadataExtractor = FakeExtractor(BookMetadata("   ", listOf("Автор"))),
+            idGenerator = { "id" },
+        )
+        val book = useCase("/storage/book.fb2", "book.fb2")
+        assertEquals("book", book.title)
+        assertEquals(emptyList<String>(), book.authors) // пустые метаданные не используются целиком
+    }
+
+    @Test
+    fun `metadata without authors keeps empty list`() = runTest {
+        val useCase = ImportBookUseCase(
+            FakeBookRepository(),
+            metadataExtractor = FakeExtractor(BookMetadata("Только название")),
+            idGenerator = { "id" },
+        )
+        val book = useCase("/storage/book.epub", "book.epub")
+        assertEquals("Только название", book.title)
+        assertEquals(emptyList<String>(), book.authors)
     }
 }

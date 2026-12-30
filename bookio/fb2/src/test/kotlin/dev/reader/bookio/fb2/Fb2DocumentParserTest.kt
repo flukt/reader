@@ -38,6 +38,90 @@ class Fb2DocumentParserTest {
         assertEquals("Капитанская дочка", document.title)
     }
 
+    // ---------- метаданные: авторы (этап 6) ----------
+
+    @Test
+    fun `author name fields joined in document order`() {
+        val doc = Fb2DocumentParser.parse(
+            """
+            <Fiction>
+              <description>
+                <book-title>Книга</book-title>
+                <author>
+                  <first-name>Иван</first-name>
+                  <middle-name>Сергеевич</middle-name>
+                  <last-name>Пушкин</last-name>
+                  <nickname>Дурак</nickname>
+                </author>
+              </description>
+              <body><section><p>Текст.</p></section></body>
+            </Fiction>
+            """.trimIndent(),
+        )
+        assertEquals(listOf("Иван Сергеевич Пушкин Дурак"), doc.authors)
+    }
+
+    @Test
+    fun `partial author fields and multiple authors`() {
+        val doc = Fb2DocumentParser.parse(
+            """
+            <Fiction>
+              <description>
+                <book-title>Книга</book-title>
+                <author><last-name>Толстой</last-name></author>
+                <author><first-name>Лев</first-name><middle-name>  </middle-name><last-name>Толстой</last-name></author>
+              </description>
+              <body><section><p>Текст.</p></section></body>
+            </Fiction>
+            """.trimIndent(),
+        )
+        assertEquals(listOf("Толстой", "Лев Толстой"), doc.authors) // пустое поле пропущено
+    }
+
+    @Test
+    fun `author without name tags falls back to direct text`() {
+        val doc = Fb2DocumentParser.parse(
+            """
+            <Fiction>
+              <description><book-title>Книга</book-title><author>Нестандартный Автор</author></description>
+              <body><section><p>Текст.</p></section></body>
+            </Fiction>
+            """.trimIndent(),
+        )
+        assertEquals(listOf("Нестандартный Автор"), doc.authors)
+    }
+
+    @Test
+    fun `parseMetadata returns only metadata without body`() {
+        // Тело с секциями и сносками: parseMetadata не должен их разбирать.
+        val doc = Fb2DocumentParser.parseMetadata(
+            """
+            <Fiction>
+              <description>
+                <book-title>Капитанская дочка</book-title>
+                <author><first-name>А.</first-name><last-name>Б.</last-name></author>
+              </description>
+              <body>
+                <section><title><p>Глава</p></title><p>Текст</p></section>
+                <footnote id="fn1"><p>Сноска</p></footnote>
+              </body>
+            </Fiction>
+            """.trimIndent(),
+        )
+        assertEquals("Капитанская дочка", doc.title)
+        assertEquals(listOf("А. Б."), doc.authors)
+        assertEquals(0, doc.chapters.size)
+        assertEquals(0, doc.footnotes.size)
+    }
+
+    @Test
+    fun `parseMetadata falls back to section title`() {
+        val doc = Fb2DocumentParser.parseMetadata(
+            """<Fiction><description><section-title>Жанр</section-title></description></Fiction>"""
+        )
+        assertEquals("Жанр", doc.title)
+    }
+
     @Test
     fun `parses chapters with titles`() {
         assertEquals(2, document.chapters.size)
