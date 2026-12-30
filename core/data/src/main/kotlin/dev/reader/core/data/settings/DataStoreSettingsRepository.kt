@@ -51,13 +51,16 @@ class DataStoreSettingsRepository @Inject constructor(
             prefs[FONT_FAMILY_KEY] = updated.fontFamilyId
             prefs[FONT_SCALE_KEY] = updated.fontScale
             prefs[AI_ENABLED_KEY] = updated.aiEnabled
-            if (updated.aiLocalModelPath != null) {
-                prefs[AI_LOCAL_MODEL_PATH_KEY] = updated.aiLocalModelPath
+            // Локальные val: smart cast свойства из другого модуля K2 не допускает.
+            val localPath = updated.aiLocalModelPath
+            if (localPath != null) {
+                prefs[AI_LOCAL_MODEL_PATH_KEY] = localPath
             } else {
                 prefs.remove(AI_LOCAL_MODEL_PATH_KEY)
             }
-            if (updated.aiRemoteBaseUrl != null) {
-                prefs[AI_REMOTE_BASE_URL_KEY] = updated.aiRemoteBaseUrl
+            val remoteUrl = updated.aiRemoteBaseUrl
+            if (remoteUrl != null) {
+                prefs[AI_REMOTE_BASE_URL_KEY] = remoteUrl
             } else {
                 prefs.remove(AI_REMOTE_BASE_URL_KEY)
             }

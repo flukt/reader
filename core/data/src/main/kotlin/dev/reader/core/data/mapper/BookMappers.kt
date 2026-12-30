@@ -3,6 +3,8 @@ package dev.reader.core.data.mapper
 import dev.reader.core.data.db.BookEntity
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /** Мапперы BookEntity <-> Book. JSON авторов — kotlinx.serialization (чистый JVM, тестируем без Android). */
