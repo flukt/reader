@@ -43,9 +43,12 @@ make docker-test
 ./scripts/fetch-fonts.sh
 ```
 
-Локальная сборка требует JDK 17, Android SDK (ANDROID_HOME), Go и gomobile
-(`go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init`).
-Таск `:app:gomobileBind` собирает AAR каталогов в `app/libs/reader-catalog.aar`.
+Локальная сборка требует JDK 17, Android SDK (ANDROID_HOME), Go 1.26+ и gomobile
+(`go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca && gomobile init`;
+версия закреплена в Dockerfile и catalog-go/go.mod).
+Таск `:app:gomobileBind` собирает AAR каталогов в `app/libs/reader-catalog.aar`
+(Java-пакет `dev.reader.catalog.bind`, класс `Bind`, методы со строчной первой буквы:
+`sources()`, `search()`, `downloadLinks()` — так gobind маппит Go-имена).
 
 ## Конвенции
 

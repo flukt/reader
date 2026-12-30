@@ -72,6 +72,9 @@ val gomobileBind = tasks.register("gomobileBind", Exec::class.java) {
         "gomobile", "bind",
         "-target=android",
         "-androidapi=24",
+        // Префикс Java-пакета: без него gobind сгенерирует пакет только по имени
+        // Go-пакета («bind»). С префиксом — dev.reader.catalog.bind.Bind.
+        "-javapkg=dev.reader.catalog",
         "-output=${catalogAar.get().asFile.absolutePath}",
         "./bind",
     )

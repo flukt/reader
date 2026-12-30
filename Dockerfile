@@ -3,7 +3,10 @@
 # Репродуцируемое окружение сборки проекта reader:
 # JDK 17 + Go + Android SDK/NDK. Используется для локальной сборки, CI и прогона тестов.
 
-ARG GO_VERSION=1.23.4
+# Go 1.26+: golang.org/x/mobile (gomobile/gobind) требует go >= 1.26.0.
+ARG GO_VERSION=1.26.12
+# Пин gomobile под версию x/mobile из catalog-go/go.mod (воспроизводимость).
+ARG GOMOBILE_VERSION=v0.0.0-20261210021432-8278c22f72ca
 ARG JDK_IMAGE=eclipse-temurin:17-jdk-noble
 ARG ANDROID_PLATFORM=android-35
 ARG ANDROID_BUILD_TOOLS=35.0.0
@@ -63,9 +66,13 @@ FROM deps AS build
 COPY . .
 
 # gomobile для сборки AAR каталогов (catalog-go); бинарь go install кладёт в ~/go/bin.
+# init обязателен (создаёт $GOPATH/pkg/gomobile), но внутри ставит gobind@latest —
+# поэтому после него переустанавливаем запиненный gobind.
 ENV PATH="/root/go/bin:${PATH}"
-RUN go install golang.org/x/mobile/cmd/gomobile@latest \
- && gomobile init
+ARG GOMOBILE_VERSION
+RUN go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" \
+ && gomobile init \
+ && go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
 
 RUN ./gradlew --no-daemon assembleDebug
 
