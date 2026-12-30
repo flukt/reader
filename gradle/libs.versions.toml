@@ -57,6 +57,7 @@ jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 junit = { module = "junit:junit", version.ref = "junit" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 
+# Не подключён: JitPack собирает артефакт по запросу; включим на этапе реализации PDF-рендеринга.
 pdfium-android = { module = "com.github.barteksc:pdfium-android", version.ref = "pdfium" }
 
 [plugins]

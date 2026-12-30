@@ -22,8 +22,9 @@ android {
 
 dependencies {
     implementation(project(":bookio:api"))
-    // PdfiumAndroid (Apache 2.0) — рендеринг PDF через Pdfium.
-    implementation(libs.pdfium.android)
+    // PdfiumAndroid (Apache 2.0, jitpack: com.github.barteksc:pdfium-android) —
+    // рендеринг PDF через PdfiumCore. Подключается на этапе реализации PDF-рендеринга:
+    // на JitPack артефакт собирается по запросу, а сейчас код рендера закомментирован.
 
     testImplementation(libs.junit)
 }

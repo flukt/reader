@@ -6,7 +6,7 @@ build:
 
 ## Локальные тесты: Kotlin unit-тесты + Go-тесты каталогов
 test:
-	./gradlew testDebugUnitTest
+	./gradlew test
 	cd catalog-go && go test ./...
 
 ## Только Go-тесты (с гонкой и покрытием)

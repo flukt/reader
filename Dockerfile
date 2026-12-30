@@ -62,15 +62,17 @@ RUN ./scripts/fetch-fonts.sh || echo "WARNING: не все шрифты скач
 FROM deps AS build
 COPY . .
 
-# gomobile для сборки AAR каталогов (catalog-go)
+# gomobile для сборки AAR каталогов (catalog-go); бинарь go install кладёт в ~/go/bin.
+ENV PATH="/root/go/bin:${PATH}"
 RUN go install golang.org/x/mobile/cmd/gomobile@latest \
  && gomobile init
 
 RUN ./gradlew --no-daemon assembleDebug
 
 # ---------- 4. Тесты: Kotlin unit-тесты + Go-тесты, гейт покрытия Kover ----------
+# `test` покрывает и Android-модули (unit-тесты всех вариантов), и чистые JVM-модули.
 FROM build AS test
-RUN ./gradlew --no-daemon testDebugUnitTest koverVerify \
+RUN ./gradlew --no-daemon test koverVerify \
  && cd catalog-go && go test -race -coverprofile=coverage.out ./...
 
 # ---------- 5. Артефакты ----------

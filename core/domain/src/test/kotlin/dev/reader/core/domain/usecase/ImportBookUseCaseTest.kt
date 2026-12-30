@@ -40,7 +40,7 @@ class ImportBookUseCaseTest {
         )
 
         assertEquals("fixed-id", book.id)
-        assertEquals("book 1.epub", book.title) // имя файла до точки... проверим ниже
+        assertEquals("book 1", book.title) // имя файла из displayName, без расширения
         assertEquals(BookFormat.EPUB, book.format)
         assertEquals(42L, book.addedAtEpochMs)
         assertEquals(listOf(book), books.saved)

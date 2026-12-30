@@ -155,7 +155,7 @@ class CatalogViewModelTest {
         )
 
         val error = vm.uiState.value.error
-        assertEquals(true, error?.contains("ссылок скачивания") == true)
+        assertEquals(true, error?.contains("ссылки скачивания") == true)
     }
 
     @Test

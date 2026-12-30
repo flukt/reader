@@ -15,7 +15,10 @@ class ImportBookUseCase(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
 ) {
     suspend operator fun invoke(location: String, displayName: String): Book {
-        val fileName = location.substringAfterLast('/').substringBefore('?')
+        // SAF отдаёт непрозрачный URI и человекочитаемое имя файла — метаданные
+        // выводим из displayName; если его нет — из пути в location.
+        val sourceName = displayName.ifBlank { location.substringAfterLast('/').substringBefore('?') }
+        val fileName = sourceName.substringBefore('?')
         val title = fileName.substringBeforeLast('.', fileName).ifBlank { "Без названия" }
         val format = BookFormat.fromExtension(fileName.substringAfterLast('.', ""))
 

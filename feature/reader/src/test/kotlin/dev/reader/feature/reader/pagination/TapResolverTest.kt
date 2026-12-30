@@ -80,7 +80,8 @@ class TapResolverTest {
 
         // Строка 0, символ 5 — первый span.
         assertEquals("0123456789", resolver.resolveSpan(twoLinePage, 0, 5)?.text)
-        // Строка 1: смещение внутри блока = 1 строка * charsPerLine(10) + символ 3 => offset 13 -> "[2]" [10,13).
-        assertEquals("fn2", resolver.resolveSpan(twoLinePage, 1, 0)?.footnoteId)
+        // charsPerLine = ceil(13/2) = 7: строка 1 покрывает смещения [7, 13).
+        // Символ 3 второй строки => offset 7+3=10 => span "[2]" [10, 13).
+        assertEquals("fn2", resolver.resolveSpan(twoLinePage, 1, 3)?.footnoteId)
     }
 }

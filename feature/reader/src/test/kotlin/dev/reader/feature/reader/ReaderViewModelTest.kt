@@ -1,6 +1,5 @@
 package dev.reader.feature.reader
 
-import app.cash.turbine.test
 import dev.reader.bookio.api.loader.BookDocumentLoader
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.BookDocument
@@ -22,11 +21,17 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 
+/**
+ * Примечание: с UnconfinedTestDispatcher все viewModelScope.launch выполняются
+ * синхронно, поэтому состояние проверяется через uiState.value (StateFlow
+ * конфлирует промежуточные эмиссии — считать их через Turbine ненадёжно).
+ */
 class ReaderViewModelTest {
 
     private class FakeBookRepository(private val book: Book?) : BookRepository {
@@ -53,8 +58,8 @@ class ReaderViewModelTest {
         addedAtEpochMs = 0L,
     )
 
-    // Текст: "Текст [1] продолжение" (21 символ). При density=1 и шрифте 18sp
-    // ViewModel считает ~9px на символ; тап в x=78 даёт смещение 6 — начало "[1]".
+    // Текст: "Текст [1] продолжение" (21 символ). Геометрия теста: плотность 1,
+    // шрифт 18sp => ~9px на символ; тап в x=78 даёт смещение 6 — начало "[1]".
     private val document = BookDocument(
         title = "Тестовая книга",
         chapters = listOf(
@@ -100,111 +105,81 @@ class ReaderViewModelTest {
         tapResolver = TapResolver(),
     )
 
-    /**
-     * Открывает книгу и задаёт геометрию. Эмиссии состояния по порядку:
-     * B — isLoading=true, C — книга загружена, D — страница построена.
-     */
+    /** Открывает книгу и задаёт геометрию (ширина 1000px, высота 500px, плотность 1). */
     private fun openBookWithGeometry() {
         viewModel.onBookOpened(book.id)
-        // Геометрия: ширина 1000px, высота 500px, плотность 1 => fontSizePx = 18.
         viewModel.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
     }
 
     @Test
     fun `opening book loads document and paginates`() = runTest {
-        viewModel.uiState.test {
-            awaitItem() // A: initial
-            openBookWithGeometry()
-            skipItems(2) // B: isLoading, C: загружена
-            val state = awaitItem() // D: страница построена
+        openBookWithGeometry()
 
-            assertEquals("Тестовая книга", state.bookTitle)
-            assertEquals(1, state.chapters.size)
-            assertEquals("Глава 1", state.chapters[0].title)
-            assertNotNull(state.page)
-            assertEquals(1, state.pageCount)
-            assertNull(state.error)
-            assertEquals(book.id, repository.markedOpened)
-            cancelAndIgnoreRemainingEvents()
-        }
+        val state = viewModel.uiState.value
+        assertEquals("Тестовая книга", state.bookTitle)
+        assertEquals(1, state.chapters.size)
+        assertEquals("Глава 1", state.chapters[0].title)
+        assertNotNull(state.page)
+        assertEquals(1, state.pageCount)
+        assertFalse(state.isLoading)
+        assertNull(state.error)
+        assertEquals(book.id, repository.markedOpened)
     }
 
     @Test
     fun `tap on footnote reference opens popup`() = runTest {
-        viewModel.uiState.test {
-            awaitItem() // A
-            openBookWithGeometry()
-            skipItems(2) // B, C
-            awaitItem() // D
+        openBookWithGeometry()
 
-            // Тап: y=30 => строка 0; x=78 => смещение 6 символов => span "[1]".
-            viewModel.onTap(xPx = 78f, yPx = 30f)
+        // Тап: y=30 => строка 0; x=78 => смещение 6 символов => span "[1]".
+        viewModel.onTap(xPx = 78f, yPx = 30f)
 
-            val withPopup = awaitItem() // E
-            val popup = withPopup.footnotePopup
-            assertNotNull("ожидалась всплывающая сноска", popup)
-            assertEquals("fn1", popup!!.footnote.id)
-            assertEquals("[1]", popup.anchorText)
-            cancelAndIgnoreRemainingEvents()
-        }
+        val popup = viewModel.uiState.value.footnotePopup
+        assertNotNull("ожидалась всплывающая сноска", popup)
+        assertEquals("fn1", popup!!.footnote.id)
+        assertEquals("[1]", popup.anchorText)
     }
 
     @Test
     fun `tap on plain text does not open popup`() = runTest {
-        viewModel.uiState.test {
-            awaitItem() // A
-            openBookWithGeometry()
-            skipItems(3) // B, C, D
+        openBookWithGeometry()
 
-            viewModel.onTap(xPx = 30f, yPx = 30f) // смещение ~0 => span "Текст ", без сноски
+        viewModel.onTap(xPx = 30f, yPx = 30f) // смещение ~0 => span "Текст ", без сноски
 
-            expectNoEvents() // состояние не изменилось
-            cancelAndIgnoreRemainingEvents()
-        }
+        assertNull(viewModel.uiState.value.footnotePopup)
     }
 
     @Test
     fun `dismiss footnote closes popup`() = runTest {
-        viewModel.uiState.test {
-            awaitItem() // A
-            openBookWithGeometry()
-            skipItems(2) // B, C
-            awaitItem() // D
+        openBookWithGeometry()
 
-            viewModel.onTap(xPx = 78f, yPx = 30f)
-            assertNotNull(awaitItem().footnotePopup) // E
+        viewModel.onTap(xPx = 78f, yPx = 30f)
+        assertNotNull(viewModel.uiState.value.footnotePopup)
 
-            viewModel.dismissFootnote()
-            assertNull(awaitItem().footnotePopup) // F
-            cancelAndIgnoreRemainingEvents()
-        }
+        viewModel.dismissFootnote()
+        assertNull(viewModel.uiState.value.footnotePopup)
     }
 
     @Test
     fun `missing book sets error`() = runTest {
         val vm = newViewModel(FakeBookRepository(book = null))
-        vm.uiState.test {
-            awaitItem() // A
-            vm.onBookOpened("nonexistent")
-            skipItems(1) // B: isLoading=true
-            val state = awaitItem() // C: ошибка
-            assertEquals("Книга не найдена", state.error)
-            cancelAndIgnoreRemainingEvents()
-        }
+
+        vm.onBookOpened("nonexistent")
+
+        val state = vm.uiState.value
+        assertEquals("Книга не найдена", state.error)
+        assertFalse(state.isLoading)
     }
 
     @Test
     fun `page navigation stays within bounds`() = runTest {
-        viewModel.uiState.test {
-            awaitItem() // A
-            openBookWithGeometry()
-            skipItems(3) // B, C, D
+        openBookWithGeometry()
 
-            // Страница одна: prev/next не меняют состояние.
-            viewModel.prevPage()
-            viewModel.nextPage()
-            expectNoEvents()
-            cancelAndIgnoreRemainingEvents()
-        }
+        // Страница одна: prev/next не меняют состояние.
+        viewModel.prevPage()
+        viewModel.nextPage()
+
+        val state = viewModel.uiState.value
+        assertEquals(0, state.currentPageIndex)
+        assertEquals(1, state.pageCount)
     }
 }
