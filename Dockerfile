@@ -59,9 +59,43 @@ COPY gradle ./gradle
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY catalog-go/go.mod catalog-go/go.sum ./catalog-go/
 
-RUN chmod +x gradlew \
- && ./gradlew --no-daemon -q help \
- && cd catalog-go && go mod download
+# Прогрев кэша графа модулей для офлайн-сборки AAR каталогов (см. GOPROXY=off
+# в стадии build): gomobile bind внутри запускает `go list -m all` и `go mod tidy`
+# во временном каталоге с плоским списком require — `go mod download` не тянет
+# транзитивные .mod-файлы (goldmark, go-cmp и прочие от x/tools/x/mobile), и без
+# них офлайн-сборка падает с «module lookup disabled»; gomobile при этом глотает
+# ошибку `go list -m all` и пишет пустой go.mod — снаружи виден невнятный
+# «missing module declaration». Прогрев: списки модулей для всех четырёх
+# архитектур + scratch-модуль с ними как require (его обход графа добирает
+# транзитивные .mod и состояние sumdb). Нужны только go.mod/go.sum — исходники
+# каталога для обхода графа не требуются.
+RUN <<'EOF'
+set -eu
+chmod +x gradlew
+./gradlew --no-daemon -q help
+cd catalog-go
+go mod download
+PROXY="https://proxy.golang.org,direct"
+GOVER=$(awk '/^go /{print $2}' go.mod)
+: > /tmp/modlist.txt
+for arch in arm arm64 amd64 386; do
+    GOOS=android GOARCH=$arch GOPROXY="$PROXY" go list -m all >> /tmp/modlist.txt
+done
+mkdir -p /tmp/warmmod
+cd /tmp/warmmod
+{
+    echo "module warm"
+    echo
+    echo "go $GOVER"
+    echo
+    echo "require ("
+    awk 'NF>=2 {print "\t" $1, $2}' /tmp/modlist.txt | sort -u
+    echo ")"
+} > go.mod
+GOPROXY="$PROXY" GOFLAGS=-mod=mod go list -m all > /dev/null
+cd /
+rm -rf /tmp/warmmod /tmp/modlist.txt
+EOF
 
 # Шрифты «из коробки» (OFL) — до основной сборки, чтобы res/font был заполнен.
 COPY scripts ./scripts
@@ -82,9 +116,21 @@ RUN go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" \
 
 COPY . .
 
+# Go-модули полностью закэшированы в образе (стадия deps: go mod download;
+# build: go install gomobile/gobind тянет x/tools и прочее). Сеть до
+# proxy.golang.org/sum.golang.org из сборок нестабильна (TLS-таймауты), а
+# gomobile bind внутри запускает go list и go mod tidy — при недоступном
+# прокси сборка AAR каталогов падает с невнятной ошибкой («missing module
+# declaration» от gomobile, который глотает ошибку go list). GOPROXY=off:
+# весь Go-код в образе работает строго по локальному кэшу, хэши сверяются
+# по go.sum. Новый Go-зависимый добавляем через go.mod/go.sum — слой deps
+# пересоберётся с сетью и закэширует модуль.
+ENV GOPROXY=off
+
 # Кэш FetchContent: тарболл llama.cpp не перекачивается при каждой пересборке.
 ENV READER_FETCHCONTENT_DIR=/tmp/reader-fetchcontent
 # cache-mount: кэш ccache (объекты llama.cpp) и исходники FetchContent переживают пересборки.
+# gomobileBind подтягивается dependsOn у всех KotlinCompile — отдельный вызов не нужен.
 RUN --mount=type=cache,target=/root/.ccache \
     --mount=type=cache,target=/tmp/reader-fetchcontent \
     ./gradlew --no-daemon assembleDebug
