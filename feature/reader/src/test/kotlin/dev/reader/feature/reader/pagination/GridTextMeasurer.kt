@@ -43,4 +43,19 @@ class GridTextMeasurer(
         val offsetInLine = (xPx / charWidthPx).toInt().coerceIn(0, maxOf(0, lineLength - 1))
         return line.startChar + offsetInLine
     }
+
+    override fun pointAtChar(
+        text: String,
+        widthPx: Int,
+        fontSizePx: Float,
+        lineHeightPx: Float,
+        charOffset: Int,
+    ): BlockPoint? {
+        if (text.isEmpty()) return null
+        val offset = charOffset.coerceIn(0, text.length - 1)
+        val lineIndex = offset / charsPerLine
+        val column = offset % charsPerLine
+        // Точка — слева от символа, по вертикали середина строки сетки.
+        return BlockPoint(column * charWidthPx.toInt(), (lineIndex * lineHeightPx + lineHeightPx / 2f).toInt())
+    }
 }

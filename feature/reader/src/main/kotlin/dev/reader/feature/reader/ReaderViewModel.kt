@@ -5,19 +5,25 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.reader.bookio.api.loader.BookDocumentLoader
+import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.BookDocument
 import dev.reader.bookio.api.model.Footnote
+import dev.reader.bookio.api.model.plainText
 import dev.reader.bookio.api.render.FixedLayoutRenderer
 import dev.reader.bookio.api.render.FixedLayoutRendererFactory
 import dev.reader.bookio.api.source.BookSource
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.feature.reader.pagination.BlockPoint
 import dev.reader.feature.reader.pagination.Page
 import dev.reader.feature.reader.pagination.PageConfig
 import dev.reader.feature.reader.pagination.PaginationEngine
 import dev.reader.feature.reader.pagination.PaginationEngineFactory
+import dev.reader.feature.reader.pagination.SelectionHandle
 import dev.reader.feature.reader.pagination.TapResolver
 import dev.reader.feature.reader.pagination.TapResolverFactory
+import dev.reader.feature.reader.pagination.TextSelection
+import dev.reader.feature.reader.pagination.wordRangeAt
 import dev.reader.core.domain.repo.BookRepository
 import dev.reader.core.domain.repo.SettingsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +34,12 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class ChapterSummary(val index: Int, val title: String)
+
+/** Активное выделение текста: блок на странице + символьный диапазон в его тексте. */
+data class ActiveSelection(
+    val placedIndex: Int,
+    val range: TextSelection,
+)
 
 /** Геометрия страницы читалки (px + плотность экрана) — для пересборки [PageConfig]. */
 private data class PageGeometry(val widthPx: Int, val heightPx: Int, val density: Float)
@@ -49,6 +61,10 @@ data class ReaderUiState(
     /** Фиксированный формат (PDF/DJVU): страницы — изображения, пагинации нет. */
     val fixedMode: Boolean = false,
     val footnotePopup: FootnotePopupState? = null,
+    /** Выделение текста по долгому тапу (слово + перетаскиваемые маркеры). */
+    val selection: ActiveSelection? = null,
+    /** Флаг ИИ из настроек: контекстное меню показывает «Перевод» только при включённом ИИ. */
+    val aiEnabled: Boolean = false,
     val error: String? = null,
 )
 
@@ -96,6 +112,7 @@ class ReaderViewModel @Inject constructor(
                     fontScale = settings.fontScale
                     typographyChanged = true
                 }
+                _uiState.update { it.copy(aiEnabled = settings.aiEnabled) }
                 if (typographyChanged) rebuildConfigAndRepaginate()
             }
         }
@@ -168,7 +185,9 @@ class ReaderViewModel @Inject constructor(
 
     fun onChapterSelected(index: Int) {
         if (index == _uiState.value.currentChapterIndex) return
-        _uiState.update { it.copy(currentChapterIndex = index, currentPageIndex = 0, footnotePopup = null) }
+        _uiState.update {
+            it.copy(currentChapterIndex = index, currentPageIndex = 0, footnotePopup = null, selection = null)
+        }
         repaginate()
     }
 
@@ -182,7 +201,7 @@ class ReaderViewModel @Inject constructor(
         if (target !in 0 until state.pageCount) return
         if (state.fixedMode) {
             // Фикс-формат: страницы рендерит экран по currentPageIndex, пагинации нет.
-            _uiState.update { it.copy(currentPageIndex = target, footnotePopup = null) }
+            _uiState.update { it.copy(currentPageIndex = target, footnotePopup = null, selection = null) }
             return
         }
         // TODO(реализация): автоматический переход на следующую главу на границе страниц.
@@ -196,6 +215,7 @@ class ReaderViewModel @Inject constructor(
                 currentPageIndex = index,
                 page = pages.getOrNull(index),
                 footnotePopup = null,
+                selection = null,
             )
         }
     }
@@ -207,6 +227,8 @@ class ReaderViewModel @Inject constructor(
      * (требование: без перехода в конец книги).
      */
     fun onTap(placedIndex: Int, xPx: Float, yPx: Float) {
+        // Тап вне выделения снимает его; логика сносок работает как раньше.
+        if (_uiState.value.selection != null) clearSelection()
         val page = _uiState.value.page ?: return
         val config = pageConfig ?: return
         val resolver = tapResolver ?: return
@@ -223,6 +245,76 @@ class ReaderViewModel @Inject constructor(
 
     fun dismissFootnote() {
         _uiState.update { it.copy(footnotePopup = null) }
+    }
+
+    // ---------- выделение текста (долгий тап + маркеры) ----------
+
+    /** Долгий тап по текстовому блоку: выделяем слово под точкой. */
+    fun onTextLongPress(placedIndex: Int, xPx: Float, yPx: Float) {
+        val page = _uiState.value.page ?: return
+        val config = pageConfig ?: return
+        val resolver = tapResolver ?: return
+        val placed = page.blocks.getOrNull(placedIndex) ?: return
+        val block = placed.block as? Block.Text ?: return
+
+        val offset = resolver.charOffset(placed, config, xPx, yPx) ?: return
+        val word = wordRangeAt(block.plainText(), offset) ?: return
+        _uiState.update {
+            it.copy(
+                selection = ActiveSelection(placedIndex, TextSelection(word.first, word.last + 1)),
+                footnotePopup = null,
+            )
+        }
+    }
+
+    /** Перетаскивание маркера выделения: координаты локальны блоку. */
+    fun onSelectionHandleDragged(handle: SelectionHandle, xPx: Float, yPx: Float) {
+        val selection = _uiState.value.selection ?: return
+        val page = _uiState.value.page ?: return
+        val config = pageConfig ?: return
+        val resolver = tapResolver ?: return
+        val placed = page.blocks.getOrNull(selection.placedIndex) ?: return
+        val block = placed.block as? Block.Text ?: return
+
+        val offset = resolver.charOffset(placed, config, xPx, yPx)?.coerceIn(0, block.plainText().length - 1)
+            ?: return
+        val (start, end) = when (handle) {
+            SelectionHandle.START -> minOf(offset, selection.range.charEnd) to maxOf(offset, selection.range.charEnd)
+            SelectionHandle.END -> minOf(selection.range.charStart, offset) to maxOf(selection.range.charStart, offset)
+        }
+        _uiState.update { it.copy(selection = selection.copy(range = TextSelection(start, end))) }
+    }
+
+    fun clearSelection() {
+        if (_uiState.value.selection != null) _uiState.update { it.copy(selection = null) }
+    }
+
+    /** Выделенный текст (для копирования); null — выделения нет. */
+    fun selectedText(): String? {
+        val selection = _uiState.value.selection ?: return null
+        val page = _uiState.value.page ?: return null
+        val placed = page.blocks.getOrNull(selection.placedIndex) ?: return null
+        val block = placed.block as? Block.Text ?: return null
+        val text = block.plainText()
+        return text.substring(
+            selection.range.charStart.coerceIn(0, text.length),
+            selection.range.charEnd.coerceIn(0, text.length),
+        ).ifEmpty { null }
+    }
+
+    /**
+     * Позиции маркеров выделения в локальных координатах блока (начало/конец диапазона);
+     * null — выделения нет или блок не текстовый. UI складывает их со смещением блока.
+     */
+    fun selectionEdgePoints(): Pair<BlockPoint, BlockPoint>? {
+        val selection = _uiState.value.selection ?: return null
+        val page = _uiState.value.page ?: return null
+        val config = pageConfig ?: return null
+        val resolver = tapResolver ?: return null
+        val placed = page.blocks.getOrNull(selection.placedIndex) ?: return null
+        val start = resolver.pointInBlock(placed, config, selection.range.charStart) ?: return null
+        val end = resolver.pointInBlock(placed, config, (selection.range.charEnd - 1).coerceAtLeast(0)) ?: return null
+        return start to end
     }
 
     /**

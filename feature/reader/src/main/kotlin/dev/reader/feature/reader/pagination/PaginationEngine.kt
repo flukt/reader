@@ -39,6 +39,19 @@ interface TextMeasurer {
 
     /** Сколько строк займёт текст (производно от [layoutLines]). */
     fun lineCount(text: String, widthPx: Int, fontSizePx: Float): Int = layoutLines(text, widthPx, fontSizePx).size
+
+    /**
+     * Точка (x, y) в локальных координатах блока для символа [charOffset] — обратное
+     * отображение к [charOffsetAt]: позиции маркеров выделения текста. null — для пустого текста.
+     * Реализациям, которым позиции маркеров не нужны (тестовые фейки), можно не переопределять.
+     */
+    fun pointAtChar(
+        text: String,
+        widthPx: Int,
+        fontSizePx: Float,
+        lineHeightPx: Float,
+        charOffset: Int,
+    ): BlockPoint? = null
 }
 
 /**
@@ -84,6 +97,23 @@ class StaticLayoutTextMeasurer(
     private fun buildLayout(text: String, widthPx: Int, fontSizePx: Float): StaticLayout {
         paint.textSize = fontSizePx
         return StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx).build()
+    }
+
+    override fun pointAtChar(
+        text: String,
+        widthPx: Int,
+        fontSizePx: Float,
+        lineHeightPx: Float,
+        charOffset: Int,
+    ): BlockPoint? {
+        if (text.isEmpty() || widthPx <= 0) return null
+        val layout = buildLayout(text, widthPx, fontSizePx)
+        val offset = charOffset.coerceIn(0, text.length - 1)
+        val line = layout.getLineForOffset(offset)
+        // x — горизонтальная метрика символа; y — середина строки расклада.
+        val x = layout.getPrimaryHorizontal(offset)
+        val y = (layout.getLineTop(line) + layout.getLineBottom(line)) / 2f
+        return BlockPoint(x.toInt(), y.toInt())
     }
 }
 

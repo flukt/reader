@@ -16,9 +16,12 @@ import dev.reader.core.domain.model.BookFormat
 import dev.reader.core.domain.model.ReaderSettings
 import dev.reader.core.domain.repo.BookRepository
 import dev.reader.core.domain.repo.SettingsRepository
+import dev.reader.feature.reader.pagination.BlockPoint
 import dev.reader.feature.reader.pagination.GridTextMeasurer
 import dev.reader.feature.reader.pagination.PaginationEngine
+import dev.reader.feature.reader.pagination.SelectionHandle
 import dev.reader.feature.reader.pagination.TapResolver
+import dev.reader.feature.reader.pagination.TextSelection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -459,5 +462,96 @@ class ReaderViewModelTest {
         assertEquals(listOf("pt_serif", "rubik"), typefaceProvider.requested)
         assertEquals("движок должен быть пересоздан при смене шрифта", 2, engineCreations)
         assertNotNull("страницы должны быть перерисованы", vm.uiState.value.page)
+    }
+
+    // ---------- выделение текста (этап 8) ----------
+
+    @Test
+    fun `long press selects word under finger`() = runTest {
+        openBookWithGeometry()
+        // Сетка VM: 9px на символ. x=27 => оффсет 3 — внутри «Текст» [0, 5).
+        viewModel.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f)
+
+        assertEquals(ActiveSelection(0, TextSelection(0, 5)), viewModel.uiState.value.selection)
+        assertEquals("Текст", viewModel.selectedText())
+    }
+
+    @Test
+    fun `long press on punctuation selects nearest word`() = runTest {
+        openBookWithGeometry()
+        // x=78 => оффсет 8 — «]»: ближайшее слово справа — «продолжение» [10, 21).
+        viewModel.onTextLongPress(placedIndex = 0, xPx = 78f, yPx = 5f)
+
+        assertEquals(TextSelection(10, 21), viewModel.uiState.value.selection?.range)
+        assertEquals("продолжение", viewModel.selectedText())
+    }
+
+    @Test
+    fun `dragging end handle extends selection`() = runTest {
+        openBookWithGeometry()
+        viewModel.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f) // «Текст» [0, 5)
+
+        // Маркер END в x=78 => оффсет 8: диапазон [0, 8).
+        viewModel.onSelectionHandleDragged(SelectionHandle.END, xPx = 78f, yPx = 5f)
+
+        assertEquals(TextSelection(0, 8), viewModel.uiState.value.selection?.range)
+        assertEquals("Текст [1", viewModel.selectedText())
+    }
+
+    @Test
+    fun `dragging start handle past end swaps bounds`() = runTest {
+        openBookWithGeometry()
+        viewModel.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f) // [0, 5)
+
+        // Маркер START в x=112 => оффсет 12 > charEnd: границы меняются местами.
+        viewModel.onSelectionHandleDragged(SelectionHandle.START, xPx = 112f, yPx = 5f)
+
+        assertEquals(TextSelection(5, 12), viewModel.uiState.value.selection?.range)
+    }
+
+    @Test
+    fun `tap clears selection`() = runTest {
+        openBookWithGeometry()
+        viewModel.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f)
+        assertNotNull(viewModel.uiState.value.selection)
+
+        // Тап по обычному тексту (без сноски): выделение снимается.
+        viewModel.onTap(placedIndex = 0, xPx = 30f, yPx = 5f)
+        assertNull(viewModel.uiState.value.selection)
+    }
+
+    @Test
+    fun `page change clears selection`() = runTest {
+        val vm = newViewModel(FakeBookRepository(listOf(book)), doc = longDocument)
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        assertEquals(2, vm.uiState.value.pageCount)
+
+        vm.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f)
+        assertNotNull(vm.uiState.value.selection)
+
+        vm.nextPage()
+        assertNull("выделение должно сниматься при смене страницы", vm.uiState.value.selection)
+    }
+
+    @Test
+    fun `selection edge points map to grid positions`() = runTest {
+        openBookWithGeometry()
+        viewModel.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f) // «Текст» [0, 5)
+
+        val edges = viewModel.selectionEdgePoints()
+        assertNotNull(edges)
+        // Сетка VM: 9px на символ; начало слова — колонка 0, конец (символ 4) — колонка 4.
+        assertEquals(BlockPoint(0, edges!!.first.y), edges.first)
+        assertEquals(BlockPoint(36, edges.first.y), edges.second)
+    }
+
+    @Test
+    fun `ai flag comes from settings`() = runTest {
+        val vm = newViewModel(
+            FakeBookRepository(listOf(book)),
+            settingsRepo = FakeSettingsRepository(ReaderSettings(aiEnabled = true)),
+        )
+        assertTrue(vm.uiState.value.aiEnabled)
     }
 }

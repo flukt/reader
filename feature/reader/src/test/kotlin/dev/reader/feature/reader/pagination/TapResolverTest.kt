@@ -149,6 +149,66 @@ class TapResolverTest {
         assertEquals(config.fontSizePx * 2f, recording.lastFontSizePx!!)
     }
 
+    // ---------- хит-тестинг выделения (charOffset / pointInBlock) ----------
+
+    @Test
+    fun `charOffset resolves symbol under tap`() {
+        val placed = paginate(paragraph)[0].blocks.single()
+        // x=20, y=5 => строка 0, символ 2.
+        assertEquals(2, resolver.charOffset(placed, config, xPx = 20f, yPx = 5f))
+        // x=15, y=25 => строка 1 ([10,20)), символ внутри строки 1 => абсолютный 11.
+        assertEquals(11, resolver.charOffset(placed, config, xPx = 15f, yPx = 25f))
+    }
+
+    @Test
+    fun `charOffset on non-text block is null`() {
+        val imagePage = paginate(Block.Image(resourceRef = "i.png"))[0]
+        assertNull(resolver.charOffset(imagePage.blocks.single(), config, 10f, 10f))
+    }
+
+    @Test
+    fun `pointInBlock maps char to grid point`() {
+        val placed = paginate(paragraph)[0].blocks.single()
+        // Сетка: 10px на символ; высота строки config.lineHeightPx = 10 * 1.35 = 13.5.
+        // Символ 0: строка 0, колонка 0 => (0, середина строки 0) = (0, 6).
+        assertEquals(BlockPoint(0, 6), resolver.pointInBlock(placed, config, 0))
+        // Символ 12: строка 1, колонка 2 => (20, 13.5 + 6.75 => 20).
+        assertEquals(BlockPoint(20, 20), resolver.pointInBlock(placed, config, 12))
+    }
+
+    @Test
+    fun `pointInBlock accounts for slice offset`() {
+        // Слайс второй страницы [20, 32): символ 22 => смещение 2 внутри слайса.
+        val block = Block.Text(
+            listOf(
+                Span("a".repeat(20)),
+                Span("[3]", footnoteId = "fn3"),
+                Span("z".repeat(9)),
+            ),
+        )
+        val twoLinesPerPage = PageConfig(
+            widthPx = 1000, heightPx = 20, marginPx = 0, fontSizePx = 10f, lineHeightMultiplier = 1f,
+        )
+        val pages = PaginationEngine(measurer).paginate(Chapter("ch", null, listOf(block)), twoLinesPerPage)
+        val secondSlice = pages[1].blocks.single()
+
+        // Строка 0 слайса, колонка 2 => (20, середина строки 0 при lineHeight=10 => 5).
+        assertEquals(BlockPoint(20, 5), resolver.pointInBlock(secondSlice, twoLinesPerPage, 22))
+    }
+
+    @Test
+    fun `pointInBlock on empty slice is null`() {
+        val placed = PlacedBlock(
+            block = paragraph,
+            startLineOnPage = 0,
+            lineOffsetInBlock = 0,
+            lineCount = 1,
+            charStartInBlock = 5,
+            charEndInBlock = 5, // пустой слайс
+        )
+        assertNull(resolver.pointInBlock(placed, config, 5))
+    }
+
     /** Измеритель, запоминающий размер шрифта последнего вызова charOffsetAt. */
     private class RecordingMeasurer : TextMeasurer {
         var lastFontSizePx: Float? = null

@@ -40,9 +40,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -85,11 +89,23 @@ fun ReaderScreen(
     val density = LocalDensity.current
     var showToc by remember { mutableStateOf(false) }
 
+    // Позиции блоков на странице в координатах окна — для маркеров выделения;
+    // координаты корня вычитаются при размещении оверлея.
+    val blockOffsets = remember { mutableStateOf(mapOf<Int, Offset>()) }
+    var rootWindowOffset by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(state.page?.chapterId, state.currentPageIndex) {
+        blockOffsets.value = emptyMap()
+    }
+
     LaunchedEffect(bookId) {
         viewModel.onBookOpened(bookId)
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { rootWindowOffset = it.positionInWindow() },
+    ) {
         val widthPx = with(density) { maxWidth.toPx() }.toInt()
         val heightPx = with(density) { maxHeight.toPx() }.toInt()
 
@@ -134,7 +150,12 @@ fun ReaderScreen(
                     page = state.page!!,
                     fontFamilyId = fontFamilyId,
                     fontScale = fontScale,
+                    selection = state.selection,
                     onBlockTap = { placedIndex, x, y -> viewModel.onTap(placedIndex, x, y) },
+                    onBlockLongPress = { placedIndex, x, y -> viewModel.onTextLongPress(placedIndex, x, y) },
+                    onBlockPositioned = { index, offset ->
+                        blockOffsets.value = blockOffsets.value + (index to offset)
+                    },
                 )
             }
 
@@ -157,6 +178,31 @@ fun ReaderScreen(
                 fontScale = fontScale,
                 onDismiss = viewModel::dismissFootnote,
             )
+        }
+
+        // Оверлей выделения: маркеры в координатах корня = локальные точки блока
+        // + позиция блока в окне - позиция корня в окне.
+        val selection = state.selection
+        if (selection != null && !state.fixedMode) {
+            val blockOffset = blockOffsets.value[selection.placedIndex]
+            val edges = viewModel.selectionEdgePoints()
+            if (blockOffset != null && edges != null) {
+                val clipboard = LocalClipboardManager.current
+                val toRoot: (Float, Float) -> Offset = { x, y ->
+                    Offset(x, y) + blockOffset - rootWindowOffset
+                }
+                SelectionOverlay(
+                    startRoot = toRoot(edges.first.x.toFloat(), edges.first.y.toFloat()),
+                    endRoot = toRoot(edges.second.x.toFloat(), edges.second.y.toFloat()),
+                    blockOffset = blockOffset - rootWindowOffset,
+                    aiEnabled = state.aiEnabled,
+                    onDrag = { handle, x, y -> viewModel.onSelectionHandleDragged(handle, x, y) },
+                    onCopy = {
+                        viewModel.selectedText()?.let { clipboard.setText(AnnotatedString(it)) }
+                        viewModel.clearSelection()
+                    },
+                )
+            }
         }
 
         if (showToc) {
@@ -269,7 +315,10 @@ private fun PageContent(
     page: Page,
     fontFamilyId: String,
     fontScale: Float,
+    selection: ActiveSelection?,
     onBlockTap: (Int, Float, Float) -> Unit,
+    onBlockLongPress: (Int, Float, Float) -> Unit,
+    onBlockPositioned: (Int, Offset) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -278,6 +327,14 @@ private fun PageContent(
             .verticalScroll(rememberScrollState()),
     ) {
         page.blocks.forEachIndexed { index, placed ->
+            // Подсветка выделения: диапазон в координатах текста блока → срез внутри слайса страницы.
+            val highlightInSlice = selection
+                ?.takeIf { it.placedIndex == index && placed.block is Block.Text }
+                ?.let { sel ->
+                    val from = maxOf(sel.range.charStart, placed.charStartInBlock)
+                    val until = minOf(sel.range.charEnd, placed.charEndInBlock)
+                    if (from < until) IntRange(from - placed.charStartInBlock, until - placed.charStartInBlock - 1) else null
+                }
             BlockContent(
                 block = placed.block,
                 charStartInBlock = placed.charStartInBlock,
@@ -287,6 +344,9 @@ private fun PageContent(
                 // Тап по тексту: резолвим в span; сноска открывается попапом.
                 // Координаты локальны блоку — pointerInput висит на самом блоке.
                 onTap = if (placed.block is Block.Text) { x, y -> onBlockTap(index, x, y) } else null,
+                onLongPress = if (placed.block is Block.Text) { x, y -> onBlockLongPress(index, x, y) } else null,
+                highlightRange = highlightInSlice,
+                onPositioned = { offset -> onBlockPositioned(index, offset) },
                 fontFamilyId = fontFamilyId,
                 fontScale = fontScale,
             )
@@ -312,16 +372,33 @@ private fun BlockContent(
     tableRowOffset: Int = 0,
     tableRowCount: Int = Int.MAX_VALUE,
     onTap: ((Float, Float) -> Unit)? = null,
+    onLongPress: ((Float, Float) -> Unit)? = null,
+    highlightRange: IntRange? = null,
+    onPositioned: ((Offset) -> Unit)? = null,
     fontFamilyId: String = "jetbrains_mono_nerd",
     fontScale: Float = 1.0f,
 ) {
     when (block) {
-        is Block.Text -> Text(
-            text = block.slicedSpans(charStartInBlock, charEndInBlock).toAnnotatedString(),
-            style = bodyStyle(block.fontScale, fontFamilyId, fontScale),
-            modifier = tapModifier(onTap).fillMaxWidth(),
-            textAlign = block.align?.toComposeAlign(),
-        )
+        is Block.Text -> {
+            val highlightStyle = if (highlightRange != null) {
+                SpanStyle(background = MaterialTheme.colorScheme.primaryContainer)
+            } else {
+                null
+            }
+            Box(
+                modifier = Modifier.onGloballyPositioned { coords ->
+                    onPositioned?.invoke(coords.positionInWindow())
+                },
+            ) {
+                Text(
+                    text = block.slicedSpans(charStartInBlock, charEndInBlock)
+                        .toAnnotatedString(highlightRange, highlightStyle),
+                    style = bodyStyle(block.fontScale, fontFamilyId, fontScale),
+                    modifier = tapModifier(onTap, onLongPress).fillMaxWidth(),
+                    textAlign = block.align?.toComposeAlign(),
+                )
+            }
+        }
         is Block.Heading -> {
             val headingText = block.text
             val from = charStartInBlock.coerceIn(0, headingText.length)
@@ -343,13 +420,17 @@ private fun BlockContent(
     }
 }
 
-/** Модификатор тапа для текстового блока: координаты локальны блоку (фикс scroll-offset). */
+/** Модификатор тапа/долгого тапа для текстового блока: координаты локальны блоку. */
 @Composable
-private fun tapModifier(onTap: ((Float, Float) -> Unit)?): Modifier {
-    if (onTap == null) return Modifier
-    val callback = onTap
-    return Modifier.pointerInput(callback) {
-        detectTapGestures { offset -> callback(offset.x, offset.y) }
+private fun tapModifier(onTap: ((Float, Float) -> Unit)?, onLongPress: ((Float, Float) -> Unit)? = null): Modifier {
+    if (onTap == null && onLongPress == null) return Modifier
+    val tapCallback = onTap
+    val longPressCallback = onLongPress
+    return Modifier.pointerInput(tapCallback, longPressCallback) {
+        detectTapGestures(
+            onTap = { offset -> tapCallback?.invoke(offset.x, offset.y) },
+            onLongPress = { offset -> longPressCallback?.invoke(offset.x, offset.y) },
+        )
     }
 }
 
@@ -477,19 +558,44 @@ private fun TableContent(
     }
 }
 
-/** AnnotatedString из list'а span'ов (включая срезанные слайсы страницы). */
-private fun List<Span>.toAnnotatedString(): AnnotatedString = buildAnnotatedString {
+/**
+ * AnnotatedString из list'а span'ов (включая срезанные слайсы страницы).
+ * [highlight] — диапазон подсветки (вclusive) в координатах итогового текста;
+ * [highlightStyle] накладывается базовый стиль span'ов на пересечении.
+ */
+private fun List<Span>.toAnnotatedString(
+    highlight: IntRange? = null,
+    highlightStyle: SpanStyle? = null,
+): AnnotatedString = buildAnnotatedString {
+    var offset = 0
     for (span in this@toAnnotatedString) {
-        val style = when {
+        val base = when {
             span.bold && span.italic -> SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
             span.bold -> SpanStyle(fontWeight = FontWeight.Bold)
             span.italic -> SpanStyle(fontStyle = FontStyle.Italic)
             else -> SpanStyle()
         }
-        pushStyle(style)
-        append(span.text)
-        pop()
+        val start = offset
+        val end = offset + span.text.length
+        offset = end
+        if (highlight == null || highlightStyle == null || end <= highlight.first || start > highlight.last) {
+            emitText(span.text, base)
+            continue
+        }
+        // Пересечение span'а с подсветкой: три сегмента (база / подсветка / база).
+        val hStart = maxOf(start, highlight.first) - start
+        val hEnd = minOf(end - 1, highlight.last) - start + 1 // исключая
+        emitText(span.text.substring(0, hStart), base)
+        emitText(span.text.substring(hStart, hEnd), base + highlightStyle)
+        emitText(span.text.substring(hEnd), base)
     }
+}
+
+private fun androidx.compose.ui.text.AnnotatedString.Builder.emitText(text: String, style: SpanStyle) {
+    if (text.isEmpty()) return
+    pushStyle(style)
+    append(text)
+    pop()
 }
 
 /**
