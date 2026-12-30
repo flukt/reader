@@ -1,10 +1,14 @@
 package dev.reader.ai.api
 
+import dev.reader.core.domain.model.ReaderSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -48,18 +52,16 @@ class RemoteLlmProvider(
             append(request.prompt)
         }
 
-        val payload = kotlinx.serialization.json.buildJsonObject {
-            put("model", model)
-            put("stream", true)
-            put("max_tokens", request.maxTokens)
-            putJsonArray("messages") {
-                add(
-                    kotlinx.serialization.json.buildJsonObject {
-                        put("role", "user")
-                        put("content", prompt)
-                    },
-                )
-            }
+        val payload = buildJsonObject {
+            put("model", JsonPrimitive(model))
+            put("stream", JsonPrimitive(true))
+            put("max_tokens", JsonPrimitive(request.maxTokens))
+            put("messages", buildJsonArray {
+                add(buildJsonObject {
+                    put("role", JsonPrimitive("user"))
+                    put("content", JsonPrimitive(prompt))
+                })
+            })
         }.toString()
 
         val httpRequest = Request.Builder()
