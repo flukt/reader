@@ -3,6 +3,7 @@ package dev.reader.feature.reader
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,10 +18,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -32,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -75,6 +83,7 @@ fun ReaderScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val density = LocalDensity.current
+    var showToc by remember { mutableStateOf(false) }
 
     LaunchedEffect(bookId) {
         viewModel.onBookOpened(bookId)
@@ -94,6 +103,17 @@ fun ReaderScreen(
                 title = { Text(state.bookTitle, maxLines = 1) },
                 navigationIcon = {
                     TextButton(onClick = onBack) { Text("← Назад") }
+                },
+                actions = {
+                    // Оглавление: кнопка видна для рефлоу-форматов (у фикс-форматов глав нет).
+                    if (state.chapters.isNotEmpty()) {
+                        IconButton(onClick = { showToc = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.List,
+                                contentDescription = "Оглавление",
+                            )
+                        }
+                    }
                 },
             )
 
@@ -137,6 +157,66 @@ fun ReaderScreen(
                 fontScale = fontScale,
                 onDismiss = viewModel::dismissFootnote,
             )
+        }
+
+        if (showToc) {
+            TocSheet(
+                chapters = state.chapters,
+                currentChapterIndex = state.currentChapterIndex,
+                onSelect = { index ->
+                    viewModel.onChapterSelected(index)
+                    showToc = false
+                },
+                onDismiss = { showToc = false },
+            )
+        }
+    }
+}
+
+/** Оглавление книги: список глав в bottom-sheet; текущая глава подсвечена. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TocSheet(
+    chapters: List<ChapterSummary>,
+    currentChapterIndex: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text("Оглавление", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            chapters.forEach { chapter ->
+                val current = chapter.index == currentChapterIndex
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .clickable { onSelect(chapter.index) }
+                        .padding(vertical = 12.dp, horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = chapter.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = if (current) FontWeight.Bold else null,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (current) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = "Текущая глава",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
         }
     }
 }
