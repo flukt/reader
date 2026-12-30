@@ -22,9 +22,10 @@ ARG NDK_VERSION
 ARG CMDLINE_TOOLS_BUILD
 
 ENV DEBIAN_FRONTEND=noninteractive
-# gcc нужен хостовому `go test -race` (race-детектор требует cgo и C-компилятор).
+# gcc + libc6-dev нужны хостовому `go test -race` (race-детектор требует cgo и C-компилятор);
+# с появлением gcc Go включает cgo по умолчанию, поэтому заголовки glibc обязательны.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        wget unzip git curl ca-certificates cmake ninja-build pkg-config gcc \
+        wget unzip git curl ca-certificates cmake ninja-build pkg-config gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Go
