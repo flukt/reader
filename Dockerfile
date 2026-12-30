@@ -39,7 +39,7 @@ RUN mkdir -p "${ANDROID_HOME}/cmdline-tools" \
  && unzip -q /tmp/cmdline.zip -d /tmp/cmdline \
  && mv /tmp/cmdline/cmdline-tools "${ANDROID_HOME}/cmdline-tools/latest" \
  && rm -rf /tmp/cmdline /tmp/cmdline.zip
-ENV PATH="${ANDROID_HOME}/cmdline-tools/bin:${ANDROID_HOME}/platform-tools:${PATH}"
+ENV PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${PATH}"
 
 RUN yes | sdkmanager --licenses >/dev/null 2>&1 || true \
  && sdkmanager "platform-tools" "platforms;${ANDROID_PLATFORM}" \

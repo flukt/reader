@@ -54,7 +54,9 @@ class Fb2DocumentParserTest {
         assertEquals("юношей", boldSpan.text)
 
         val secondParagraph = document.chapters[0].blocks.filterIsInstance<Block.Text>().elementAt(1)
-        assertEquals(true, secondParagraph.spans.last().italic)
+        // «Обыкновенное издание.»: курсив — только слово «издание», не точка после </em>.
+        val italicSpan = secondParagraph.spans.first { it.italic }
+        assertEquals("издание", italicSpan.text)
     }
 
     @Test
@@ -85,7 +87,8 @@ class Fb2DocumentParserTest {
     fun `regular link stays plain text without footnoteId`() {
         val paragraph = document.chapters[1].blocks.filterIsInstance<Block.Text>().first()
         assertTrueAllSpansWithoutFootnote(paragraph)
-        assertEquals("обычной ссылкой", paragraph.spans.map { it.text }.last())
+        // Обычная ссылка разворачивается в текст: «Без сносок и с » + «обычной ссылкой» + «.»
+        assertEquals(listOf("Без сносок и с ", "обычной ссылкой", "."), paragraph.spans.map { it.text })
     }
 
     private fun assertTrueAllSpansWithoutFootnote(paragraph: Block.Text) {

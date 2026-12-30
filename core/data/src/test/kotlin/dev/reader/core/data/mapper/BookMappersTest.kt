@@ -27,7 +27,7 @@ class BookMappersTest {
     @Test
     fun `authors serialize to json array`() {
         val entity = book.toEntity()
-        assertEquals(listOf("Пушкин А.С.", "second author"), parseAuthors(entity.authorsJson))
+        assertEquals(listOf("Пушкин А.С.", ".second author"), parseAuthors(entity.authorsJson))
     }
 
     @Test

@@ -3,9 +3,9 @@ package dev.reader.core.data.mapper
 import dev.reader.core.data.db.BookEntity
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
-import org.json.JSONArray
+import kotlinx.serialization.json.Json
 
-/** Мапперы BookEntity <-> Book. JSON авторов — через org.json (встроен в Android). */
+/** Мапперы BookEntity <-> Book. JSON авторов — kotlinx.serialization (чистый JVM, тестируем без Android). */
 
 fun BookEntity.toDomain(): Book = Book(
     id = id,
@@ -21,7 +21,7 @@ fun BookEntity.toDomain(): Book = Book(
 fun Book.toEntity(): BookEntity = BookEntity(
     id = id,
     title = title,
-    authorsJson = JSONArray(authors).toString(),
+    authorsJson = Json.encodeToString(authors),
     format = format.name,
     location = location,
     addedAtEpochMs = addedAtEpochMs,
@@ -30,6 +30,7 @@ fun Book.toEntity(): BookEntity = BookEntity(
 )
 
 internal fun parseAuthors(json: String): List<String> {
-    val array = runCatching { JSONArray(json) }.getOrNull() ?: return emptyList()
-    return (0 until array.length()).mapNotNull { i -> array.optString(i).takeIf { it.isNotBlank() } }
+    if (json.isBlank()) return emptyList()
+    val decoded = runCatching { Json.decodeFromString<List<String>>(json) }.getOrNull() ?: return emptyList()
+    return decoded.filter { it.isNotBlank() }
 }
