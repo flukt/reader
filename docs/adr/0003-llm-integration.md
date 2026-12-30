@@ -40,3 +40,21 @@
 - Удалённый эндпоинт по умолчанию — Ollama на машине-хосте (`http://10.0.2.2:11434/v1`);
   для реальных устройств URL настраивается (DataStore).
 - JNI-слой llama.cpp — этап реализации; контракт `LocalLlamaProvider` уже зафиксирован тестами.
+
+## Реализация JNI-слоя (этап 4, 30.12.2026)
+
+- **Версия**: llama.cpp v1.2.0 (MIT), пин по тегу + SHA256 архива исходников
+  (CMake FetchContent). API v1.x существенно отличается от b-серии: `llama_batch_ext` /
+  `llama_process` вместо deprecated `llama_decode`, сэмплер-чейн — JNI писал по фактическим
+  заголовкам `include/llama.h` и паттерну `examples/simple`.
+- **Дизайн моста — pull-based**: native ничего не вызывает в Java; Kotlin-поток крутит
+  `generateNext()` и между шагами проверяет отмену корутины. Альтернатива (blocking-вызов
+  с Java-колбэком) отклонена: JNI-рефлексия и перекрёстные потоки без выгоды.
+  Отмена долгих вычислений — abort-callback llama.cpp + атомарный флаг (`cancel()`).
+- **Тестируемость**: интерфейс `LlamaNative` между провайдером и JNI; unit-тесты на фейках,
+  native-библиотека в JVM-тестах не нужна (эмулятора в проекте нет).
+- **Сборка**: статические ggml/llama в одном `libreader_llama.so` (BUILD_SHARED_LIBS=OFF);
+  GGML_OPENMP=OFF — libomp.so не упаковывается AGP автоматически; ABI arm64-v8a + x86_64;
+  только CPU (n_gpu_layers=0) — GPU-оффлоад (Vulkan/OpenCL) отложен как отдельная работа.
+- **Кодировки**: UTF-8 ↔ UTF-16 конвертируются вручную — JNI String это modified UTF-8
+  (CESU-8), наивный `NewStringUTF` ломает эмодзи из ответов модели.

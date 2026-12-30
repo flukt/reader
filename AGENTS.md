@@ -17,10 +17,12 @@ feature/catalog      — UI поиска по каталогам
 feature/assistant    — UI ИИ-ассистента
 bookio/api           — DocumentModel, BookParser, FixedLayoutRenderer, BookDocumentLoader
 bookio/epub|fb2      — парсеры рефлоу-форматов (Jsoup)
-bookio/pdf|djvu      — рендереры фиксированных форматов (скелеты, JNI — этап реализации)
+bookio/pdf           — рендерер PDF на встроенном android.graphics.pdf.PdfRenderer
+bookio/djvu          — отложен по лицензии (DjVuLibre GPL v2+); понятная ошибка при открытии
 catalog-go           — Go-модуль: скрейперы flibusta/zlibrary/libgen + пакет bind (gomobile)
 ai/api               — LlmProvider/LlmProviderFactory, RemoteLlmProvider (OpenAI-compatible SSE)
-ai/local-llama       — LocalLlamaProvider (llama.cpp JNI; подключается ТОЛЬКО во флейвор full)
+ai/local-llama       — LocalLlamaProvider + JNI llama.cpp v1.2.0 (externalNativeBuild;
+                       подключается ТОЛЬКО во флейвор full; ABI arm64-v8a/x86_64)
 ```
 
 ## Команды
@@ -45,7 +47,11 @@ make docker-test
 
 Локальная сборка требует JDK 17, Android SDK (ANDROID_HOME), Go 1.26+ и gomobile
 (`go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca && gomobile init`;
-версия закреплена в Dockerfile и catalog-go/go.mod).
+версия закреплена в Dockerfile и catalog-go/go.mod). Нативный слой `ai:local-llama`
+дополнительно требует NDK 27.0.12077973 и CMake 3.22.1
+(`sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"`): таск `assembleDebug` собирает все флейворы
+debug, включая full с JNI-компиляцией llama.cpp. Сам llama.cpp v1.2.0 скачивается CMake
+FetchContent при первой конфигурации (нужна сеть; пин по тегу + SHA256 в CMakeLists.txt).
 Таск `:app:gomobileBind` собирает AAR каталогов в `app/libs/reader-catalog.aar`
 (Java-пакет `dev.reader.catalog.bind`, класс `Bind`, методы со строчной первой буквы:
 `sources()`, `search()`, `downloadLinks()` — так gobind маппит Go-имена).

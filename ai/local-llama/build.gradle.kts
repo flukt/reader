@@ -7,11 +7,23 @@ plugins {
 android {
     namespace = "dev.reader.ai.llama"
     compileSdk = 35
+    // Версия NDK закреплена как в Dockerfile — детерминированная нативная сборка.
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         minSdk = 26
-        // TODO(реализация): externalNativeBuild (CMake + llama.cpp JNI).
-        //  Модуль подключается только во флейвор full — в lite-сборке нативки нет вовсе.
+        // Нативный слой llama.cpp: только реальные устройства (arm64) и эмуляторы (x86_64).
+        // Модуль подключается только во флейвор full — в lite-сборке нативки нет вовсе.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     compileOptions {

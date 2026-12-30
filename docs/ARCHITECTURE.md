@@ -81,7 +81,10 @@ JSON в доменные модели. UI (`feature/catalog`) работает �
 
 - `ai/api`: интерфейс `LlmProvider` (load/unload/complete-стриминг), `LlmProviderFactory`,
   `RemoteLlmProvider` (OpenAI-compatible SSE: Ollama/LM Studio/llama-server).
-- `ai/local-llama`: `LocalLlamaProvider` (llama.cpp JNI; native-слой — этап реализации).
+- `ai/local-llama`: `LocalLlamaProvider` + JNI-слой llama.cpp v1.2.0 (MIT; FetchContent
+  с пином по тегу и SHA256, `src/main/cpp/`). Дизайн pull-based: Kotlin-поток крутит
+  `generateNext()` и между шагами проверяет отмену корутины; native в Java не вызывает.
+  Тонкий мост `LlamaNative` (интерфейс) — unit-тесты работают на фейках без native-библиотеки.
   Модуль подключается **только** во флейвор `full` (`fullImplementation`).
 - Флейворы: `lite` (по умолчанию) — без нативного кода ИИ вовсе; `full` — с ним.
   Выбор провайдера — flavor-специфичные Hilt-модули (`app/src/lite`, `app/src/full`).
@@ -89,6 +92,12 @@ JSON в доменные модели. UI (`feature/catalog`) работает �
 **Требование памяти**: провайдер создаётся только при `aiEnabled=true`; конструктор
 не трогает native; модель грузится в `load()` и освобождается в `unload()`.
 `AssistantViewModel` при выключении флага вызывает `unload()`.
+
+**Нативная сборка** (`ai/local-llama`, externalNativeBuild + CMake): ABI `arm64-v8a` и
+`x86_64`; статические ggml/llama линкуются в один `libreader_llama.so` (BUILD_SHARED_LIBS=OFF,
+GGML_OPENMP=OFF — libomp.so не упаковывается в APK). Только CPU (`n_gpu_layers=0`).
+Сэмплирование: top-k(40) → top-p(0.95) → temp(0.7) → dist(seed=42, воспроизводимость).
+В Docker ccache включён (`READER_NATIVE_CCACHE` + cache-mount `/root/.ccache`).
 
 ## Данные
 

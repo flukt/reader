@@ -24,9 +24,13 @@ ARG CMDLINE_TOOLS_BUILD
 ENV DEBIAN_FRONTEND=noninteractive
 # gcc + libc6-dev нужны хостовому `go test -race` (race-детектор требует cgo и C-компилятор);
 # с появлением gcc Go включает cgo по умолчанию, поэтому заголовки glibc обязательны.
+# ccache — кэш объектных файлов нативной сборки llama.cpp (см. READER_NATIVE_CCACHE ниже).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        wget unzip git curl ca-certificates cmake ninja-build pkg-config gcc libc6-dev \
+        wget unzip git curl ca-certificates cmake ninja-build pkg-config gcc libc6-dev ccache \
     && rm -rf /var/lib/apt/lists/*
+
+# Включаем ccache для нативной сборки (CMakeLists читает эту переменную).
+ENV READER_NATIVE_CCACHE=1
 
 # Go
 RUN wget -q "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" -O /tmp/go.tgz \
@@ -78,13 +82,20 @@ RUN go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" \
 
 COPY . .
 
-RUN ./gradlew --no-daemon assembleDebug
+# Кэш FetchContent: тарболл llama.cpp не перекачивается при каждой пересборке.
+ENV READER_FETCHCONTENT_DIR=/tmp/reader-fetchcontent
+# cache-mount: кэш ccache (объекты llama.cpp) и исходники FetchContent переживают пересборки.
+RUN --mount=type=cache,target=/root/.ccache \
+    --mount=type=cache,target=/tmp/reader-fetchcontent \
+    ./gradlew --no-daemon assembleDebug
 
 # ---------- 4. Тесты: Kotlin unit-тесты + Go-тесты, гейт покрытия Kover ----------
 # `test` покрывает и Android-модули (unit-тесты всех вариантов), и чистые JVM-модули.
 # --continue: прогонять все тесты даже при падениях — все ошибки за один итерацию.
 FROM build AS test
-RUN ./gradlew --no-daemon --continue test koverVerify \
+RUN --mount=type=cache,target=/root/.ccache \
+    --mount=type=cache,target=/tmp/reader-fetchcontent \
+    ./gradlew --no-daemon --continue test koverVerify \
  && cd catalog-go && go vet ./... && go test -race -coverprofile=coverage.out ./...
 
 # ---------- 5. Артефакты ----------
