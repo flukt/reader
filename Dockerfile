@@ -22,8 +22,9 @@ ARG NDK_VERSION
 ARG CMDLINE_TOOLS_BUILD
 
 ENV DEBIAN_FRONTEND=noninteractive
+# gcc нужен хостовому `go test -race` (race-детектор требует cgo и C-компилятор).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        wget unzip git curl ca-certificates cmake ninja-build pkg-config \
+        wget unzip git curl ca-certificates cmake ninja-build pkg-config gcc \
     && rm -rf /var/lib/apt/lists/*
 
 # Go
@@ -82,7 +83,7 @@ RUN ./gradlew --no-daemon assembleDebug
 # `test` покрывает и Android-модули (unit-тесты всех вариантов), и чистые JVM-модули.
 FROM build AS test
 RUN ./gradlew --no-daemon test koverVerify \
- && cd catalog-go && go test -race -coverprofile=coverage.out ./...
+ && cd catalog-go && go vet ./... && go test -race -coverprofile=coverage.out ./...
 
 # ---------- 5. Артефакты ----------
 FROM toolchain AS artifacts
