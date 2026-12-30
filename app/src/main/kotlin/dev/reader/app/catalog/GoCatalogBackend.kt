@@ -15,9 +15,13 @@ import javax.inject.Singleton
 /**
  * Реализация [CatalogRepository] поверх Go-слоя (catalog-go, gomobile bind).
  * Go возвращает JSON-строки — здесь они маппятся в доменные модели.
+ * Перед запросами применяются переопределения базовых URL из настроек
+ * ([CatalogUrlApplier]).
  */
 @Singleton
-class GoCatalogBackend @Inject constructor() : CatalogRepository {
+class GoCatalogBackend @Inject constructor(
+    private val urlApplier: CatalogUrlApplier,
+) : CatalogRepository {
 
     override suspend fun sources(): List<CatalogSource> = withContext(Dispatchers.IO) {
         val array = JSONArray(Bind.sources())
@@ -34,6 +38,7 @@ class GoCatalogBackend @Inject constructor() : CatalogRepository {
 
     override suspend fun search(sourceId: String, query: String): List<CatalogSearchResult> =
         withContext(Dispatchers.IO) {
+            urlApplier.applyIfNeeded()
             val array = JSONArray(Bind.search(sourceId, query))
             (0 until array.length()).map { i ->
                 val obj = array.getJSONObject(i)
@@ -50,6 +55,7 @@ class GoCatalogBackend @Inject constructor() : CatalogRepository {
 
     override suspend fun downloadLinks(sourceId: String, externalId: String): List<DownloadLink> =
         withContext(Dispatchers.IO) {
+            urlApplier.applyIfNeeded()
             val array = JSONArray(Bind.downloadLinks(sourceId, externalId))
             (0 until array.length()).map { i ->
                 val obj = array.getJSONObject(i)

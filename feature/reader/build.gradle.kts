@@ -25,6 +25,10 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        // Юнит-тесты создают пустые android-объекты (Typeface()) вместо заглушек с исключением.
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {

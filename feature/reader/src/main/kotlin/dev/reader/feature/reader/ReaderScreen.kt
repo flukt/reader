@@ -35,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -50,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.Footnote
 import dev.reader.bookio.api.model.Span
+import dev.reader.core.designsystem.font.BundledFonts
 import dev.reader.feature.reader.pagination.Page
 import dev.reader.feature.reader.pagination.slicedSpans
 import kotlinx.coroutines.Dispatchers
@@ -58,11 +60,17 @@ import kotlin.math.max
 import androidx.compose.foundation.Image as ComposeImage
 import dev.reader.bookio.api.model.TextAlign as ModelTextAlign
 
+/**
+ * @param fontFamilyId шрифт текста книги из настроек (id в BundledFonts).
+ * @param fontScale масштаб текста из настроек (умножается на CSS font-size блоков).
+ */
 @OptIn(ExperimentalMaterial3Api::class) // TopAppBar пока экспериментальный API material3
 @Composable
 fun ReaderScreen(
     bookId: String,
     onBack: () -> Unit,
+    fontFamilyId: String = "jetbrains_mono_nerd",
+    fontScale: Float = 1.0f,
     viewModel: ReaderViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -104,6 +112,8 @@ fun ReaderScreen(
                 state.page == null -> EmptyPageContent()
                 else -> PageContent(
                     page = state.page!!,
+                    fontFamilyId = fontFamilyId,
+                    fontScale = fontScale,
                     onBlockTap = { placedIndex, x, y -> viewModel.onTap(placedIndex, x, y) },
                 )
             }
@@ -123,6 +133,8 @@ fun ReaderScreen(
             FootnotePopup(
                 footnote = popup.footnote,
                 anchorText = popup.anchorText,
+                fontFamilyId = fontFamilyId,
+                fontScale = fontScale,
                 onDismiss = viewModel::dismissFootnote,
             )
         }
@@ -173,7 +185,12 @@ private fun FixedPageContent(
 }
 
 @Composable
-private fun PageContent(page: Page, onBlockTap: (Int, Float, Float) -> Unit) {
+private fun PageContent(
+    page: Page,
+    fontFamilyId: String,
+    fontScale: Float,
+    onBlockTap: (Int, Float, Float) -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -190,6 +207,8 @@ private fun PageContent(page: Page, onBlockTap: (Int, Float, Float) -> Unit) {
                 // Тап по тексту: резолвим в span; сноска открывается попапом.
                 // Координаты локальны блоку — pointerInput висит на самом блоке.
                 onTap = if (placed.block is Block.Text) { x, y -> onBlockTap(index, x, y) } else null,
+                fontFamilyId = fontFamilyId,
+                fontScale = fontScale,
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -213,11 +232,13 @@ private fun BlockContent(
     tableRowOffset: Int = 0,
     tableRowCount: Int = Int.MAX_VALUE,
     onTap: ((Float, Float) -> Unit)? = null,
+    fontFamilyId: String = "jetbrains_mono_nerd",
+    fontScale: Float = 1.0f,
 ) {
     when (block) {
         is Block.Text -> Text(
             text = block.slicedSpans(charStartInBlock, charEndInBlock).toAnnotatedString(),
-            style = bodyStyle(block.fontScale),
+            style = bodyStyle(block.fontScale, fontFamilyId, fontScale),
             modifier = tapModifier(onTap).fillMaxWidth(),
             textAlign = block.align?.toComposeAlign(),
         )
@@ -227,12 +248,18 @@ private fun BlockContent(
             val to = charEndInBlock.coerceIn(from, headingText.length)
             Text(
                 text = headingText.substring(from, to),
-                style = MaterialTheme.typography.titleMedium,
+                style = scaledStyle(MaterialTheme.typography.titleMedium, fontScale),
                 modifier = Modifier.padding(top = 8.dp),
             )
         }
         is Block.Image -> ImageContent(block)
-        is Block.Table -> TableContent(block, rowOffset = tableRowOffset, rowCount = tableRowCount)
+        is Block.Table -> TableContent(
+            block,
+            rowOffset = tableRowOffset,
+            rowCount = tableRowCount,
+            fontFamilyId = fontFamilyId,
+            fontScale = fontScale,
+        )
     }
 }
 
@@ -247,16 +274,26 @@ private fun tapModifier(onTap: ((Float, Float) -> Unit)?): Modifier {
 }
 
 /**
- * Стиль основного текста: тема designsystem (размер/высота строки — те же константы,
- * что использует пагинация) плюс множитель CSS font-size (сабсет ADR 0001).
+ * Стиль основного текста: шрифт книги из настроек (тот же ресурс, что у измерителя
+ * пагинации) + масштаб из настроек × множитель CSS font-size блока (сабсет ADR 0001).
  */
 @Composable
-private fun bodyStyle(fontScale: Float?): TextStyle {
-    val base = MaterialTheme.typography.bodyLarge
-    if (fontScale == null || fontScale <= 0f) return base
-    return base.copy(
-        fontSize = base.fontSize * fontScale,
-        lineHeight = base.lineHeight * fontScale,
+private fun bodyStyle(cssFontScale: Float?, fontFamilyId: String, settingsFontScale: Float): TextStyle {
+    val context = LocalContext.current
+    val base = MaterialTheme.typography.bodyLarge.copy(
+        fontFamily = BundledFonts.resolve(context, fontFamilyId),
+    )
+    val scale = (cssFontScale ?: 1f) * settingsFontScale
+    if (scale <= 0f) return base
+    return scaledStyle(base, scale)
+}
+
+/** Размер/высота строки стиля × масштаб (защита от неположительного масштаба). */
+private fun scaledStyle(style: TextStyle, scale: Float): TextStyle {
+    if (scale <= 0f) return style
+    return style.copy(
+        fontSize = style.fontSize * scale,
+        lineHeight = style.lineHeight * scale,
     )
 }
 
@@ -319,11 +356,20 @@ private const val MAX_IMAGE_DIMENSION_PX = 2048
 
 /** Таблица: строки ячеек с рамками; заголовочные ячейки (<th>) — полужирным. */
 @Composable
-private fun TableContent(table: Block.Table, rowOffset: Int, rowCount: Int) {
+private fun TableContent(
+    table: Block.Table,
+    rowOffset: Int,
+    rowCount: Int,
+    fontFamilyId: String = "jetbrains_mono_nerd",
+    fontScale: Float = 1.0f,
+) {
     val rows = table.rows
     if (rows.isEmpty()) return
     val from = rowOffset.coerceIn(0, rows.size)
     val to = (from + rowCount).coerceIn(from, rows.size)
+    // Шрифт книги — как у основного текста: пагинация ячеек меряется тем же измерителем
+    // (ADR 0001: метрики расклада = метрики рендера).
+    val cellFontFamily = BundledFonts.resolve(LocalContext.current, fontFamilyId)
 
     Column(
         modifier = Modifier
@@ -339,7 +385,10 @@ private fun TableContent(table: Block.Table, rowOffset: Int, rowCount: Int) {
                             .weight(1f)
                             .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
                             .padding(6.dp),
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = scaledStyle(
+                            MaterialTheme.typography.bodyMedium.copy(fontFamily = cellFontFamily),
+                            fontScale,
+                        ),
                         fontWeight = if (cell.isHeader) FontWeight.Bold else null,
                     )
                 }
@@ -371,6 +420,8 @@ private fun List<Span>.toAnnotatedString(): AnnotatedString = buildAnnotatedStri
 fun FootnotePopup(
     footnote: Footnote,
     anchorText: String,
+    fontFamilyId: String = "jetbrains_mono_nerd",
+    fontScale: Float = 1.0f,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -389,7 +440,7 @@ fun FootnotePopup(
                 ) {
                     // Тот же рендер блоков, что и на странице (картинки/таблицы — полноценно).
                     for (block in footnote.blocks) {
-                        BlockContent(block)
+                        BlockContent(block, fontFamilyId = fontFamilyId, fontScale = fontScale)
                         Spacer(Modifier.height(4.dp))
                     }
                 }

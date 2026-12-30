@@ -8,6 +8,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -31,6 +32,7 @@ import dev.reader.feature.assistant.AssistantScreen
 import dev.reader.feature.catalog.CatalogScreen
 import dev.reader.feature.library.LibraryScreen
 import dev.reader.feature.reader.ReaderScreen
+import dev.reader.feature.settings.SettingsScreen
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -46,14 +48,17 @@ class MainActivity : ComponentActivity() {
                 initialValue = ReaderSettings(),
             )
             ReaderTheme(themeId = ReaderThemeId.fromStorageKey(settings.themeId)) {
-                ReaderNavHost()
+                ReaderNavHost(
+                    fontFamilyId = settings.fontFamilyId,
+                    fontScale = settings.fontScale,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ReaderNavHost() {
+private fun ReaderNavHost(fontFamilyId: String, fontScale: Float) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -81,6 +86,12 @@ private fun ReaderNavHost() {
                         icon = { Icon(Icons.Default.Info, contentDescription = null) },
                         label = { Text("Ассистент") },
                     )
+                    NavigationBarItem(
+                        selected = currentRoute == ROUTE_SETTINGS,
+                        onClick = { navigateTab(navController, ROUTE_SETTINGS) },
+                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                        label = { Text("Настройки") },
+                    )
                 }
             }
         },
@@ -99,9 +110,17 @@ private fun ReaderNavHost() {
             composable(ROUTE_ASSISTANT) {
                 AssistantScreen()
             }
+            composable(ROUTE_SETTINGS) {
+                SettingsScreen(aiAvailable = FlavorFlags.aiAvailable)
+            }
             composable(ROUTE_READER) { entry ->
                 val bookId = entry.arguments?.getString("bookId").orEmpty()
-                ReaderScreen(bookId = bookId, onBack = { navController.popBackStack() })
+                ReaderScreen(
+                    bookId = bookId,
+                    onBack = { navController.popBackStack() },
+                    fontFamilyId = fontFamilyId,
+                    fontScale = fontScale,
+                )
             }
         }
     }
@@ -118,4 +137,5 @@ private fun navigateTab(navController: NavHostController, route: String) {
 private const val ROUTE_LIBRARY = "library"
 private const val ROUTE_CATALOG = "catalog"
 private const val ROUTE_ASSISTANT = "assistant"
+private const val ROUTE_SETTINGS = "settings"
 private const val ROUTE_READER = "reader/{bookId}"

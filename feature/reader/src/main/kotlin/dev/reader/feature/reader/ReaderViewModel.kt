@@ -15,8 +15,11 @@ import dev.reader.core.domain.model.BookFormat
 import dev.reader.feature.reader.pagination.Page
 import dev.reader.feature.reader.pagination.PageConfig
 import dev.reader.feature.reader.pagination.PaginationEngine
+import dev.reader.feature.reader.pagination.PaginationEngineFactory
 import dev.reader.feature.reader.pagination.TapResolver
+import dev.reader.feature.reader.pagination.TapResolverFactory
 import dev.reader.core.domain.repo.BookRepository
+import dev.reader.core.domain.repo.SettingsRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,6 +28,9 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class ChapterSummary(val index: Int, val title: String)
+
+/** Геометрия страницы читалки (px + плотность экрана) — для пересборки [PageConfig]. */
+private data class PageGeometry(val widthPx: Int, val heightPx: Int, val density: Float)
 
 /** Состояние всплывающей подсказки сноски (показывается по тапу, а не переходом в конец книги). */
 data class FootnotePopupState(
@@ -51,8 +57,10 @@ class ReaderViewModel @Inject constructor(
     private val bookRepository: BookRepository,
     private val documentLoader: BookDocumentLoader,
     private val fixedLayoutRendererFactory: FixedLayoutRendererFactory,
-    private val paginationEngine: PaginationEngine,
-    private val tapResolver: TapResolver,
+    paginationEngineFactory: PaginationEngineFactory,
+    tapResolverFactory: TapResolverFactory,
+    private val typefaceProvider: BookTypefaceProvider,
+    settingsRepository: SettingsRepository,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ReaderUiState())
@@ -62,6 +70,36 @@ class ReaderViewModel @Inject constructor(
     private var pageConfig: PageConfig? = null
     private val pagesByChapter = mutableMapOf<Int, List<Page>>()
     private var fixedRenderer: FixedLayoutRenderer? = null
+
+    // Типографика из настроек: шрифт текста и масштаб. Движок/резолвер пересоздаются
+    // при смене шрифта (измеритель должен совпадать со шрифтом рендера — ADR 0001).
+    // До первой эмиссии настроек движок не создан: repaginate/onTap его дожидаются,
+    // а первая эмиссия (fontFamilyId != null) всегда создаёт движок.
+    private var paginationEngine: PaginationEngine? = null
+    private var tapResolver: TapResolver? = null
+    private var currentFontFamilyId: String? = null
+    private var fontScale: Float = 1.0f
+    private var geometry: PageGeometry? = null
+
+    init {
+        viewModelScope.launch {
+            settingsRepository.settings.collect { settings ->
+                var typographyChanged = false
+                if (settings.fontFamilyId != currentFontFamilyId) {
+                    currentFontFamilyId = settings.fontFamilyId
+                    val typeface = typefaceProvider.typeface(settings.fontFamilyId)
+                    paginationEngine = paginationEngineFactory.create(typeface)
+                    tapResolver = tapResolverFactory.create(typeface)
+                    typographyChanged = true
+                }
+                if (settings.fontScale > 0f && settings.fontScale != fontScale) {
+                    fontScale = settings.fontScale
+                    typographyChanged = true
+                }
+                if (typographyChanged) rebuildConfigAndRepaginate()
+            }
+        }
+    }
 
     fun onBookOpened(bookId: String) {
         viewModelScope.launch {
@@ -106,13 +144,22 @@ class ReaderViewModel @Inject constructor(
 
     /** Вызывается экраном после измерения геометрии (размер и плотность экрана). */
     fun onPageGeometryChanged(widthPx: Int, heightPx: Int, density: Float) {
-        // Типографика — из [ReaderTypography] (размеры — из темы designsystem):
-        // те же константы использует Compose-рендер блоков.
+        geometry = PageGeometry(widthPx, heightPx, density)
+        rebuildConfigAndRepaginate()
+    }
+
+    /**
+     * Пересобирает [PageConfig] из геометрии экрана и типографики настроек
+     * (размеры — из [ReaderTypography]/темы designsystem, их же использует Compose-рендер;
+     * масштаб шрифта — из настроек) и перерисовывает текущую главу.
+     */
+    private fun rebuildConfigAndRepaginate() {
+        val g = geometry ?: return // ждём геометрию от экрана
         pageConfig = PageConfig(
-            widthPx = widthPx,
-            heightPx = heightPx,
-            marginPx = (ReaderTypography.MARGIN_DP * density).toInt(),
-            fontSizePx = ReaderTypography.FONT_SIZE_SP * density,
+            widthPx = g.widthPx,
+            heightPx = g.heightPx,
+            marginPx = (ReaderTypography.MARGIN_DP * g.density).toInt(),
+            fontSizePx = ReaderTypography.FONT_SIZE_SP * g.density * fontScale,
             lineHeightMultiplier = ReaderTypography.LINE_HEIGHT_MULTIPLIER,
         )
         pagesByChapter.clear()
@@ -162,9 +209,10 @@ class ReaderViewModel @Inject constructor(
     fun onTap(placedIndex: Int, xPx: Float, yPx: Float) {
         val page = _uiState.value.page ?: return
         val config = pageConfig ?: return
+        val resolver = tapResolver ?: return
         val placed = page.blocks.getOrNull(placedIndex) ?: return
 
-        val span = tapResolver.resolveSpan(placed, config, xPx, yPx) ?: return
+        val span = resolver.resolveSpan(placed, config, xPx, yPx) ?: return
         val footnoteId = span.footnoteId ?: return
         val footnote = document?.footnotes?.get(footnoteId) ?: return
 
@@ -195,11 +243,12 @@ class ReaderViewModel @Inject constructor(
     private fun repaginate() {
         val doc = document ?: return
         val config = pageConfig ?: return // ждём геометрию от экрана
+        val engine = paginationEngine ?: return // ждём первую эмиссию настроек (шрифт)
         val chapterIndex = _uiState.value.currentChapterIndex
         val chapter = doc.chapters.getOrNull(chapterIndex) ?: return
 
         val pages = pagesByChapter.getOrPut(chapterIndex) {
-            paginationEngine.paginate(chapter, config)
+            engine.paginate(chapter, config)
         }
         val pageIndex = _uiState.value.currentPageIndex.coerceIn(0, pages.lastIndex)
         _uiState.update {

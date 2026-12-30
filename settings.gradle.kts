@@ -31,6 +31,7 @@ include(
     ":feature:reader",
     ":feature:catalog",
     ":feature:assistant",
+    ":feature:settings",
     ":bookio:api",
     ":bookio:epub",
     ":bookio:fb2",

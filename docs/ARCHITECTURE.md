@@ -12,9 +12,9 @@ Android-читалка: Kotlin + Compose (MVVM), Go-слой поиска по �
 ```
             ┌────────────────────────── app (Hilt, навигация, флейворы) ──────────────────────────┐
             │                                                                                      │
-   feature:library  feature:reader  feature:catalog  feature:assistant                            │
-            │               │               │               │                                     │
-            └───────┬───────┴───────┬───────┴───────┬───────┘                                     │
+   feature:library  feature:reader  feature:catalog  feature:assistant  feature:settings             │
+            │               │               │               │                │                       │
+            └───────┬───────┴───────┬───────┴───────┬───────┴───────┬───────┘                        │
                     ▼               ▼               ▼                                             │
               core:domain ◄── core:data      bookio:api ◄── bookio:{epub,fb2,pdf,djvu}            │
                     ▲               ▲                                          ai:api ◄── ai:local-llama (full)
@@ -55,9 +55,28 @@ Android-читалка: Kotlin + Compose (MVVM), Go-слой поиска по �
      его не разрешает; нужен отдельный ADR + LICENSE-файл проекта. До решения формат
      открывается с понятной ошибкой (`DjvuFixedLayoutRendererFactory`).
 
-Шрифты и темы — в `core/designsystem`: `ReaderTheme` (light/dark/sepia/paper),
-`BundledFonts` (OFL-шрифты из res/font, скачиваются `scripts/fetch-fonts.sh`,
-мягкий откат на системный шрифт) + импорт пользовательских шрифтов через SAF (TODO).
+Шрифты и темы — в `core/designsystem`: `ReaderTheme` (базовые light/dark/sepia/paper +
+24 палитры терминала Omarchy, hex-данные из colors.toml — не заимствованный код),
+`BundledFonts` (OFL-шрифты из res/font, скачиваются `scripts/fetch-fonts.sh`; основной
+шрифт книги — JetBrainsMono Nerd Font; мягкий откат на системный шрифт)
++ импорт пользовательских шрифтов через SAF (TODO).
+
+## Настройки (`feature/settings`)
+
+Экран настроек — 4-я вкладка навигации. Три секции:
+
+- **Чтение**: выбор темы (список с цветовыми превью `ReaderThemeId.colorScheme()`),
+  шрифт книги (`BundledFonts`), масштаб текста (0.8–2.0). Типографика проводятся в
+  читалку через `SettingsRepository`: `ReaderViewModel` пересоздаёт `PaginationEngine`/
+  `TapResolver` при смене шрифта (измеритель обязан использовать тот же шрифт, что и
+  Compose-рендер — ADR 0001) и перерисовывает страницы при смене масштаба.
+- **Каталоги**: базовый URL каждого источника (`CatalogRepository.sources()`) + сброс
+  к значению по умолчанию. Overrides живут в настройках (`ReaderSettings.catalogBaseUrls`);
+  `CatalogUrlApplier` (app) лениво применяет их к Go-слою (`Bind.Configure`) перед
+  запросами — пустая строка сбрасывает источник к дефолту.
+- **ИИ**: флаг `aiEnabled` + URL удалённого эндпоинта. Секция видна только во флейворе
+  `full` (`FlavorFlags.aiAvailable` из flavor-специфичного source set); путь к локальной
+  GGUF-модели (SAF-пикер) — вне текущего скоупа.
 
 ## Каталог (Go-слой)
 
@@ -104,7 +123,8 @@ GGML_OPENMP=OFF — libomp.so не упаковывается в APK). Толь�
 - Room (`core/data`): таблица books (авторы — JSON-массив; FTS/нормализация — TODO).
   Фильтрация/сортировка библиотеки — чистые функции домена (`LibrarySorting.kt`),
   покрытые тестами без эмулятора.
-- DataStore: настройки (тема, шрифт, масштаб, флаги ИИ).
+- DataStore: настройки (тема, шрифт, масштаб, флаги ИИ, overrides базовых URL каталогов —
+  JSON-строка, т.к. DataStore не имеет map-ключей).
 - SAF-импорт: файлы внешних источников → `ImportBookUseCase` (локация = URI/путь).
   Книги с content-URI при открытии копируются в кэш приложения (`ContentUriCache`, app):
   парсеры и рендереры получают обычный файл; повторное открытие поток не перечитывает.

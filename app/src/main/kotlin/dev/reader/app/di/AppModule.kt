@@ -8,7 +8,10 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dev.reader.app.catalog.CatalogConfigurer
 import dev.reader.app.catalog.GoCatalogBackend
+import dev.reader.app.catalog.GoCatalogConfigurer
+import dev.reader.app.fonts.AndroidBookTypefaceProvider
 import dev.reader.app.loader.ContentUriCache
 import dev.reader.app.loader.FileBookDocumentLoader
 import dev.reader.app.loader.ParserMetadataExtractor
@@ -30,9 +33,12 @@ import dev.reader.core.domain.repo.DownloadManager
 import dev.reader.core.domain.repo.SettingsRepository
 import dev.reader.core.domain.usecase.AddCatalogBookUseCase
 import dev.reader.core.domain.usecase.ImportBookUseCase
+import dev.reader.feature.reader.BookTypefaceProvider
 import dev.reader.feature.reader.pagination.PaginationEngine
+import dev.reader.feature.reader.pagination.PaginationEngineFactory
 import dev.reader.feature.reader.pagination.StaticLayoutTextMeasurer
 import dev.reader.feature.reader.pagination.TapResolver
+import dev.reader.feature.reader.pagination.TapResolverFactory
 import javax.inject.Singleton
 
 /** Привязка интерфейсов домена к реализациям. */
@@ -51,6 +57,9 @@ abstract class ReaderBindingsModule {
 
     @Binds
     abstract fun bindCatalogRepository(impl: GoCatalogBackend): CatalogRepository
+
+    @Binds
+    abstract fun bindCatalogConfigurer(impl: GoCatalogConfigurer): CatalogConfigurer
 }
 
 /** Провайдеры компонентов, которые не строятся конструкторным внедрением. */
@@ -96,13 +105,22 @@ object AppProvidersModule {
             ),
         )
 
+    // Движок пагинации и резолвер тапов создаются фабриками с typeface из настроек:
+    // измеритель обязан использовать тот же шрифт, что и Compose-рендер (ADR 0001).
     @Provides
     @Singleton
-    fun paginationEngine(): PaginationEngine = PaginationEngine(StaticLayoutTextMeasurer())
+    fun paginationEngineFactory(): PaginationEngineFactory =
+        PaginationEngineFactory { typeface -> PaginationEngine(StaticLayoutTextMeasurer(typeface)) }
 
     @Provides
     @Singleton
-    fun tapResolver(): TapResolver = TapResolver(StaticLayoutTextMeasurer())
+    fun tapResolverFactory(): TapResolverFactory =
+        TapResolverFactory { typeface -> TapResolver(StaticLayoutTextMeasurer(typeface)) }
+
+    @Provides
+    @Singleton
+    fun bookTypefaceProvider(@ApplicationContext context: Context): BookTypefaceProvider =
+        AndroidBookTypefaceProvider(context)
 
     @Provides
     @Singleton

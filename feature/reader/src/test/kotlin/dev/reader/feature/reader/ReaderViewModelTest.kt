@@ -1,6 +1,7 @@
 package dev.reader.feature.reader
 
 import android.graphics.Bitmap
+import android.graphics.Typeface
 import dev.reader.bookio.api.loader.BookDocumentLoader
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.BookDocument
@@ -12,12 +13,15 @@ import dev.reader.bookio.api.render.FixedLayoutRendererFactory
 import dev.reader.bookio.api.source.BookSource
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.core.domain.model.ReaderSettings
 import dev.reader.core.domain.repo.BookRepository
+import dev.reader.core.domain.repo.SettingsRepository
 import dev.reader.feature.reader.pagination.GridTextMeasurer
 import dev.reader.feature.reader.pagination.PaginationEngine
 import dev.reader.feature.reader.pagination.TapResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -121,6 +125,28 @@ class ReaderViewModelTest {
         ),
     )
 
+    private class FakeSettingsRepository(initial: ReaderSettings = ReaderSettings()) : SettingsRepository {
+        private val state = MutableStateFlow(initial)
+        override val settings: Flow<ReaderSettings> = state
+        override suspend fun update(transform: (ReaderSettings) -> ReaderSettings) {
+            state.value = transform(state.value)
+        }
+    }
+
+    /** Провайдер typeface: запоминает запрошенные id шрифтов. */
+    private class RecordingTypefaceProvider : BookTypefaceProvider {
+        val requested = mutableListOf<String>()
+        override fun typeface(fontFamilyId: String): Typeface {
+            requested += fontFamilyId
+            // Пустой Typeface через reflection (конструктор package-private;
+            // returnDefaultValues в testOptions делает его тело no-op).
+            // Фабрики движков аргумент игнорируют — метрики у GridTextMeasurer.
+            return Typeface::class.java.getDeclaredConstructor()
+                .apply { isAccessible = true }
+                .newInstance()
+        }
+    }
+
     private lateinit var repository: FakeBookRepository
     private lateinit var viewModel: ReaderViewModel
 
@@ -142,12 +168,21 @@ class ReaderViewModelTest {
     private fun newViewModel(
         repo: BookRepository,
         factory: FixedLayoutRendererFactory = FakeFixedFactory(),
-    ) = ReaderViewModel(
+        doc: BookDocument = document,
+        settingsRepo: SettingsRepository = FakeSettingsRepository(),
+        typefaceProvider: BookTypefaceProvider = RecordingTypefaceProvider(),
+        onEngineCreated: () -> Unit = {},
+    ): ReaderViewModel = ReaderViewModel(
         bookRepository = repo,
-        documentLoader = FakeLoader(document),
+        documentLoader = FakeLoader(doc),
         fixedLayoutRendererFactory = factory,
-        paginationEngine = PaginationEngine(measurer),
-        tapResolver = TapResolver(measurer),
+        paginationEngineFactory = { _ ->
+            onEngineCreated()
+            PaginationEngine(measurer)
+        },
+        tapResolverFactory = { _ -> TapResolver(measurer) },
+        typefaceProvider = typefaceProvider,
+        settingsRepository = settingsRepo,
     )
 
     /** Открывает книгу и задаёт геометрию (ширина 1000px, высота 500px, плотность 1). */
@@ -357,5 +392,72 @@ class ReaderViewModelTest {
         // Рефлоу-книга открыта: фикс-рендерера нет — renderFixedPage не падает.
         openBookWithGeometry()
         assertNull(viewModel.renderFixedPage(widthPx = 100, heightPx = 100))
+    }
+
+    // ---------- типографика из настроек (этап 7) ----------
+
+    /** Длинный текст: 600 символов — на сетке 25 символов это 24 строки. */
+    private val longDocument = BookDocument(
+        title = "Длинная книга",
+        chapters = listOf(
+            Chapter(id = "ch-0", title = null, blocks = listOf(Block.Text(listOf(Span("а".repeat(600)))))),
+        ),
+    )
+
+    @Test
+    fun `font scale from settings changes pagination`() = runTest {
+        val settingsRepo = FakeSettingsRepository(ReaderSettings(fontScale = 1.0f))
+        val vm = newViewModel(FakeBookRepository(listOf(book)), doc = longDocument, settingsRepo = settingsRepo)
+
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        // Масштаб 1: высота строки 26px => (500-48)/26 = 17 строк на страницу
+        // => 24 строки текста = 2 страницы.
+        assertEquals(2, vm.uiState.value.pageCount)
+
+        // Масштаб 2: строка вдвое выше (52px) => 8 строк на страницу => 3 страницы (репагинация).
+        settingsRepo.update { it.copy(fontScale = 2.0f) }
+        assertEquals(3, vm.uiState.value.pageCount)
+        assertNotNull(vm.uiState.value.page)
+    }
+
+    @Test
+    fun `non-positive font scale is ignored`() = runTest {
+        val settingsRepo = FakeSettingsRepository(ReaderSettings(fontScale = 1.0f))
+        val vm = newViewModel(FakeBookRepository(listOf(book)), doc = longDocument, settingsRepo = settingsRepo)
+
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        assertEquals(2, vm.uiState.value.pageCount)
+
+        settingsRepo.update { it.copy(fontScale = 0f) }
+        assertEquals("неположительный масштаб игнорируется", 2, vm.uiState.value.pageCount)
+    }
+
+    @Test
+    fun `font family change recreates engines and repaginates`() = runTest {
+        val settingsRepo = FakeSettingsRepository(ReaderSettings(fontFamilyId = "pt_serif"))
+        val typefaceProvider = RecordingTypefaceProvider()
+        var engineCreations = 0
+        val vm = newViewModel(
+            FakeBookRepository(listOf(book)),
+            doc = longDocument,
+            settingsRepo = settingsRepo,
+            typefaceProvider = typefaceProvider,
+            onEngineCreated = { engineCreations += 1 },
+        )
+        // Конструкция VM движок не создаёт (лениво); первая эмиссия настроек («pt_serif»).
+        assertEquals(listOf("pt_serif"), typefaceProvider.requested)
+        assertEquals(1, engineCreations)
+
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        assertNotNull(vm.uiState.value.page)
+
+        settingsRepo.update { it.copy(fontFamilyId = "rubik") }
+
+        assertEquals(listOf("pt_serif", "rubik"), typefaceProvider.requested)
+        assertEquals("движок должен быть пересоздан при смене шрифта", 2, engineCreations)
+        assertNotNull("страницы должны быть перерисованы", vm.uiState.value.page)
     }
 }

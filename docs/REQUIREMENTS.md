@@ -6,7 +6,7 @@
 | # | Требование | Статус | Где / комментарий |
 |---|------------|--------|-------------------|
 | 1 | Поддержка разных шрифтов из коробки | 🟡 | `core/designsystem/font/BundledFonts`, `scripts/fetch-fonts.sh` (PT Serif/Sans, Literata, Cormorant, Rubik, JetBrains Mono — OFL). Импорт своих шрифтов через SAF — TODO |
-| 2 | Поддержка разных тем | ✅ | `ReaderTheme`: light/dark/sepia/paper + персист в DataStore; тест `ReaderThemeIdTest` |
+| 2 | Поддержка разных тем | ✅ | `ReaderTheme`: light/dark/sepia/paper + 24 палитры Omarchy (hex-данные colors.toml); выбор — экран настроек (`feature/settings`) с цветовыми превью; персист в DataStore; тест `ReaderThemeIdTest` |
 | 3 | Формат EPUB | ✅ | Парсер `bookio/epub` (container/OPF/spine/XHTML, сноски) + рендер: картинки (байты ресурсов + размеры PNG/JPEG/GIF), таблицы, CSS-сабсет (text-align/font-size/bold/italic, ADR 0001); тесты на фикстурах. Кросс-файловые сноски и экзотический CSS — graceful degradation |
 | 4 | Формат FB2 | ✅ | Парсер `bookio/fb2` (секции, абзацы, сноски) + рендер: изображения (`<binary>` base64, data-URI, внешние файлы), таблицы (colspan/rowspan игнорируются); тесты на фикстурах |
 | 5 | Формат PDF | ✅ | `bookio/pdf`: рендер на встроенном `android.graphics.pdf.PdfRenderer` (FilePath + SAF content-URI); путь «страница-изображение» в читалке. Ограничение: зашифрованные паролем PDF — понятная ошибка |
@@ -32,5 +32,9 @@
 4. ✅ llama.cpp JNI для LocalLlamaProvider (externalNativeBuild; v1.2.0, ABI arm64/x86_64).
 5. ✅ Точный hit-testing сносок по метрикам StaticLayout; разрыв блоков по словам.
 6. ✅ Извлечение метаданных при импорте (название/авторы из OPF/FB2).
-7. Настройки: выбор темы/шрифта/масштаба, управление источниками каталогов (базовые URL), флаг ИИ.
+7. ✅ Настройки: выбор темы/шрифта/масштаба, управление источниками каталогов (базовые URL), флаг ИИ.
+   Экран `feature/settings` (4-я вкладка): темы с превью (Omarchy + базовые), шрифт книги
+   (основной — JetBrainsMono Nerd Font, OFL), масштаб 0.8–2.0; проводка типографики в
+   читалку (пересоздание движков при смене шрифта — ADR 0001); overrides URL каталогов
+   через `CatalogUrlApplier` → `Bind.Configure`; секция ИИ только во флейворе full.
 8. UI-тесты (Compose) и instrumented-тесты Room; повышение гейта покрытия.

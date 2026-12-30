@@ -94,6 +94,7 @@ dependencies {
     implementation(project(":feature:reader"))
     implementation(project(":feature:catalog"))
     implementation(project(":feature:assistant"))
+    implementation(project(":feature:settings"))
     implementation(project(":bookio:api"))
     implementation(project(":bookio:epub"))
     implementation(project(":bookio:fb2"))

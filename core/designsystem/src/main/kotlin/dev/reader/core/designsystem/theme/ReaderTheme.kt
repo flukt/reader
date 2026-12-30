@@ -1,17 +1,48 @@
 package dev.reader.core.designsystem.theme
 
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-/** Доступные темы приложения. */
-enum class ReaderThemeId(val storageKey: String) {
-    LIGHT("light"),
-    DARK("dark"),
-    SEPIA("sepia"),
-    PAPER("paper");
+/**
+ * Доступные темы приложения: базовые (светлая/тёмная/сепия/бумага) и палитры
+ * терминала Omarchy ([OmarchyColorSchemes]). [storageKey] — ключ в DataStore,
+ * [displayName] — подпись в UI настроек.
+ */
+enum class ReaderThemeId(val storageKey: String, val displayName: String) {
+    LIGHT("light", "Светлая"),
+    DARK("dark", "Тёмная"),
+    SEPIA("sepia", "Сепия"),
+    PAPER("paper", "Бумага"),
+
+    // Темы терминала Omarchy (палитры — из colors.toml тем Omarchy).
+    ANDURIL_BLUECHIP("anduril-bluechip", "Anduril Bluechip"),
+    CATPPUCCIN("catppuccin", "Catppuccin"),
+    CATPPUCCIN_LATTE("catppuccin-latte", "Catppuccin Latte"),
+    ETHEREAL("ethereal", "Ethereal"),
+    EVERFOREST("everforest", "Everforest"),
+    FLEXOKI_LIGHT("flexoki-light", "Flexoki Light"),
+    GRUVBOX("gruvbox", "Gruvbox"),
+    HACKERMAN("hackerman", "Hackerman"),
+    JADE_HORSE("jade-horse", "Jade Horse"),
+    KANAGAWA("kanagawa", "Kanagawa"),
+    LAST_HORIZON("last-horizon", "Last Horizon"),
+    LUMON("lumon", "Lumon"),
+    LUPINE("lupine", "Lupine"),
+    MATTE_BLACK("matte-black", "Matte Black"),
+    MIASMA("miasma", "Miasma"),
+    NORD("nord", "Nord"),
+    RETRO_82("retro-82", "Retro 82"),
+    RISTRETTO("ristretto", "Ristretto"),
+    ROSE_PINE("rose-pine", "Rose Pine"),
+    SOLITUDE("solitude", "Solitude"),
+    STARSHIP("starship", "Starship"),
+    TOKYO_NIGHT("tokyo-night", "Tokyo Night"),
+    VANTABLACK("vantablack", "Vantablack"),
+    WHITE("white", "White");
 
     companion object {
         fun fromStorageKey(key: String): ReaderThemeId =
@@ -47,6 +78,18 @@ private val PaperScheme = lightColorScheme(
 )
 
 /**
+ * Цветовая схема темы: базовые (light/dark/sepia/paper) или палитра Omarchy.
+ * Публичный API для превью тем в экране настроек.
+ */
+fun ReaderThemeId.colorScheme(): ColorScheme = OmarchyColorSchemes.schemeFor(this) ?: when (this) {
+    ReaderThemeId.LIGHT -> lightColorScheme()
+    ReaderThemeId.DARK -> DarkScheme
+    ReaderThemeId.SEPIA -> SepiaScheme
+    ReaderThemeId.PAPER -> PaperScheme
+    else -> lightColorScheme() // недостижимо: остальные темы покрыты OmarchyColorSchemes
+}
+
+/**
  * Корневая тема приложения. Выбор темы — из [ReaderSettings.themeId] через DataStore.
  */
 @Composable
@@ -54,14 +97,8 @@ fun ReaderTheme(
     themeId: ReaderThemeId = ReaderThemeId.LIGHT,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = when (themeId) {
-        ReaderThemeId.LIGHT -> lightColorScheme()
-        ReaderThemeId.DARK -> DarkScheme
-        ReaderThemeId.SEPIA -> SepiaScheme
-        ReaderThemeId.PAPER -> PaperScheme
-    }
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = themeId.colorScheme(),
         typography = ReaderTypography,
         content = content,
     )

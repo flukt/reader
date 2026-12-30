@@ -1,21 +1,19 @@
 # Шрифты «из коробки»
 
-Бинарные файлы шрифтов в этот каталог **не коммитятся** (см. .gitignore).
-Восстановите их скриптом:
+Бинарники шрифтов не коммитятся (см. `.gitignore`); восстанавливаются скриптом
+`scripts/fetch-fonts.sh` из корня репозитория.
 
-```sh
-./scripts/fetch-fonts.sh
-```
+## Лицензии
 
-Скрипт скачивает шрифты с лицензией OFL из репозитория google/fonts:
+| Шрифт | Ресурсы | Лицензия | Источник |
+|-------|---------|----------|----------|
+| PT Serif / PT Sans | `pt_serif*`, `pt_sans*` | OFL 1.1 | google/fonts |
+| Literata | `literata` | OFL 1.1 | google/fonts |
+| Cormorant Garamond | `cormorant_garamond` | OFL 1.1 | google/fonts |
+| Rubik | `rubik` | OFL 1.1 | google/fonts |
+| JetBrains Mono | `jetbrains_mono` | OFL 1.1 | google/fonts |
+| JetBrainsMono Nerd Font | `jetbrains_mono_nerd*` | OFL 1.1 (патч JetBrains Mono, лицензия наследуется) | ryanoasis/nerd-fonts v3.5.1 |
 
-| Ресурс               | Шрифт              | Лицензия |
-|----------------------|--------------------|----------|
-| pt_serif.ttf         | PT Serif           | OFL      |
-| pt_sans.ttf          | PT Sans            | OFL      |
-| literata.ttf         | Literata           | OFL      |
-| cormorant_garamond.ttf | Cormorant Garamond | OFL    |
-| rubik.ttf            | Rubik              | OFL      |
-| jetbrains_mono.ttf   | JetBrains Mono     | OFL      |
-
-TODO(реализация): добавить bold/italic-варианты через font-family XML-ресурсы.
+JetBrainsMono Nerd Font — основной шрифт текста книги по умолчанию
+(`ReaderSettings.fontFamilyId`). Мультстили подключаются по конвенции имён
+(`<id>_bold`, `<id>_italic`, `<id>_bold_italic`) — см. `BundledFonts.resolve`.

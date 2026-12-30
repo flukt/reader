@@ -3,7 +3,8 @@ package dev.reader.core.domain.model
 /** Настройки чтения и приложения. */
 data class ReaderSettings(
     val themeId: String = "light",
-    val fontFamilyId: String = "pt_serif",
+    /** Id шрифта из BundledFonts; по умолчанию — JetBrainsMono Nerd Font (основной). */
+    val fontFamilyId: String = "jetbrains_mono_nerd",
     val fontScale: Float = 1.0f,
     /** Глобальный флаг ИИ-ассистента. Выключен — провайдер не создаётся и в память не грузится. */
     val aiEnabled: Boolean = false,
@@ -11,4 +12,9 @@ data class ReaderSettings(
     val aiLocalModelPath: String? = null,
     /** Базовый URL OpenAI-совместимого эндпоинта (Ollama/LM Studio). */
     val aiRemoteBaseUrl: String? = null,
+    /**
+     * Переопределения базовых URL источников каталогов: sourceId -> URL.
+     * Пустая строка — сброс к значению по умолчанию источника.
+     */
+    val catalogBaseUrls: Map<String, String> = emptyMap(),
 )
