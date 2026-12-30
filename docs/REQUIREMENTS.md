@@ -11,7 +11,7 @@
 | 4 | Формат FB2 | ✅ | Парсер `bookio/fb2` (секции, абзацы, сноски) + рендер: изображения (`<binary>` base64, data-URI, внешние файлы), таблицы (colspan/rowspan игнорируются); тесты на фикстурах |
 | 5 | Формат PDF | ✅ | `bookio/pdf`: рендер на встроенном `android.graphics.pdf.PdfRenderer` (FilePath + SAF content-URI); путь «страница-изображение» в читалке. Ограничение: зашифрованные паролем PDF — понятная ошибка |
 | 6 | Формат DJVU | ⬜ | `bookio/djvu`: интерфейс + заготовка JNI; DjVuLibre — GPL v2+ (не LGPL!), ждёт решения по лицензии в ADR; сейчас — понятная ошибка при открытии |
-| 7 | Всплывающие подсказки по тапу на сноску (без перехода в конец книги) | 🟡 | Механика готова: `Span.footnoteId` → `TapResolver` → `FootnotePopup` (Dialog); тесты `TapResolverTest`, `ReaderViewModelTest`. Точный hit-testing по метрикам StaticLayout — TODO (сейчас аппроксимация) |
+| 7 | Всплывающие подсказки по тапу на сноску (без перехода в конец книги) | ✅ | `Span.footnoteId` → `TapResolver` → `FootnotePopup` (Dialog); хит-тестинг по метрикам StaticLayout (`TextMeasurer.charOffsetAt`), координаты локальны блоку; разрыв блоков по словам — символьные слайсы страниц тайлятся по тексту ровно один раз; типографика — единый источник `ReaderTypography`; тесты `TapResolverTest`, `PaginationEngineTest`, `TextSlicingTest`, `ReaderViewModelTest` |
 | 8 | Библиотека: поиск | ✅ | `LibraryViewModel.onSearchChange` + доменная фильтрация; тесты |
 | 9 | Библиотека: сортировка по авторам | ✅ | `SortOrder.AUTHOR_ASC/DESC` (+ по названию/дате); тесты `LibrarySortingTest`, `LibraryViewModelTest` |
 | 10 | Добавление книг из внешних источников | 🟡 | SAF-импорт (`ImportBookUseCase`) + открытие импортированных книг (кэш-копия content-URI → файл, `ContentUriCache`); тесты; извлечение метаданных из файла — TODO |
@@ -30,7 +30,7 @@
 3. ✅ PDF-рендер (встроенный PdfRenderer; PdfiumAndroid отклонён — см. ARCHITECTURE.md).
    DJVU отложен: DjVuLibre — GPL v2+, нужно решение по лицензии (ADR) + JNI-слой.
 4. ✅ llama.cpp JNI для LocalLlamaProvider (externalNativeBuild; v1.2.0, ABI arm64/x86_64).
-5. Точный hit-testing сносок по метрикам StaticLayout; разрыв блоков по словам.
+5. ✅ Точный hit-testing сносок по метрикам StaticLayout; разрыв блоков по словам.
 6. Извлечение метаданных при импорте (название/авторы из OPF/FB2).
 7. Настройки: выбор темы/шрифта/масштаба, управление источниками каталогов (базовые URL), флаг ИИ.
 8. UI-тесты (Compose) и instrumented-тесты Room; повышение гейта покрытия.

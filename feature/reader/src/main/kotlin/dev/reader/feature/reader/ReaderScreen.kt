@@ -49,7 +49,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.Footnote
+import dev.reader.bookio.api.model.Span
 import dev.reader.feature.reader.pagination.Page
+import dev.reader.feature.reader.pagination.slicedSpans
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -102,7 +104,7 @@ fun ReaderScreen(
                 state.page == null -> EmptyPageContent()
                 else -> PageContent(
                     page = state.page!!,
-                    onTextTap = { x, y -> viewModel.onTap(x, y) },
+                    onBlockTap = { placedIndex, x, y -> viewModel.onTap(placedIndex, x, y) },
                 )
             }
 
@@ -171,22 +173,23 @@ private fun FixedPageContent(
 }
 
 @Composable
-private fun PageContent(page: Page, onTextTap: (Float, Float) -> Unit) {
+private fun PageContent(page: Page, onBlockTap: (Int, Float, Float) -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp)
-            // Тап по тексту: резолвим в span; сноска открывается попапом.
-            .pointerInput(page.chapterId, page.index) {
-                detectTapGestures { offset -> onTextTap(offset.x, offset.y) }
-            }
+            .padding(horizontal = ReaderTypography.MARGIN_DP.dp)
             .verticalScroll(rememberScrollState()),
     ) {
-        for (placed in page.blocks) {
+        page.blocks.forEachIndexed { index, placed ->
             BlockContent(
                 block = placed.block,
+                charStartInBlock = placed.charStartInBlock,
+                charEndInBlock = placed.charEndInBlock,
                 tableRowOffset = placed.rowOffsetInBlock,
                 tableRowCount = if (placed.block is Block.Table) placed.lineCount else Int.MAX_VALUE,
+                // Тап по тексту: резолвим в span; сноска открывается попапом.
+                // Координаты локальны блоку — pointerInput висит на самом блоке.
+                onTap = if (placed.block is Block.Text) { x, y -> onBlockTap(index, x, y) } else null,
             )
             Spacer(Modifier.height(8.dp))
         }
@@ -194,38 +197,67 @@ private fun PageContent(page: Page, onTextTap: (Float, Float) -> Unit) {
 }
 
 /**
- * Рендер блока нейтральной модели. Таблицы, разрезанные пагинацией на страницы,
- * отображают только свои строки со смещением [tableRowOffset].
+ * Рендер блока нейтральной модели.
+ *
+ * Текстовые/заголовочные блоки рендерят только свой символьный слайс страницы
+ * [[charStartInBlock, charEndInBlock) — разорванный пагинацией блок не дублируется
+ * целиком на каждой странице. Таблицы, разрезанные пагинацией, отображают только
+ * свои строки со смещением [tableRowOffset]. [onTap] — тап по блоку в локальных
+ * координатах (только для текстовых блоков).
  */
 @Composable
 private fun BlockContent(
     block: Block,
+    charStartInBlock: Int = 0,
+    charEndInBlock: Int = Int.MAX_VALUE,
     tableRowOffset: Int = 0,
     tableRowCount: Int = Int.MAX_VALUE,
+    onTap: ((Float, Float) -> Unit)? = null,
 ) {
     when (block) {
         is Block.Text -> Text(
-            text = block.toAnnotatedString(),
+            text = block.slicedSpans(charStartInBlock, charEndInBlock).toAnnotatedString(),
             style = bodyStyle(block.fontScale),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = tapModifier(onTap).fillMaxWidth(),
             textAlign = block.align?.toComposeAlign(),
         )
-        is Block.Heading -> Text(
-            text = block.text,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier.padding(top = 8.dp),
-        )
+        is Block.Heading -> {
+            val headingText = block.text
+            val from = charStartInBlock.coerceIn(0, headingText.length)
+            val to = charEndInBlock.coerceIn(from, headingText.length)
+            Text(
+                text = headingText.substring(from, to),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+        }
         is Block.Image -> ImageContent(block)
         is Block.Table -> TableContent(block, rowOffset = tableRowOffset, rowCount = tableRowCount)
     }
 }
 
-/** Стиль основного текста с множителем CSS font-size (сабсет ADR 0001). */
+/** Модификатор тапа для текстового блока: координаты локальны блоку (фикс scroll-offset). */
+@Composable
+private fun tapModifier(onTap: ((Float, Float) -> Unit)?): Modifier {
+    if (onTap == null) return Modifier
+    val callback = onTap
+    return Modifier.pointerInput(callback) {
+        detectTapGestures { offset -> callback(offset.x, offset.y) }
+    }
+}
+
+/**
+ * Стиль основного текста: тема designsystem (размер/высота строки — те же константы,
+ * что использует пагинация) плюс множитель CSS font-size (сабсет ADR 0001).
+ */
 @Composable
 private fun bodyStyle(fontScale: Float?): TextStyle {
     val base = MaterialTheme.typography.bodyLarge
     if (fontScale == null || fontScale <= 0f) return base
-    return base.copy(fontSize = base.fontSize * fontScale)
+    return base.copy(
+        fontSize = base.fontSize * fontScale,
+        lineHeight = base.lineHeight * fontScale,
+    )
 }
 
 private fun ModelTextAlign.toComposeAlign(): TextAlign = when (this) {
@@ -316,8 +348,9 @@ private fun TableContent(table: Block.Table, rowOffset: Int, rowCount: Int) {
     }
 }
 
-private fun Block.Text.toAnnotatedString(): AnnotatedString = buildAnnotatedString {
-    for (span in spans) {
+/** AnnotatedString из list'а span'ов (включая срезанные слайсы страницы). */
+private fun List<Span>.toAnnotatedString(): AnnotatedString = buildAnnotatedString {
+    for (span in this@toAnnotatedString) {
         val style = when {
             span.bold && span.italic -> SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
             span.bold -> SpanStyle(fontWeight = FontWeight.Bold)

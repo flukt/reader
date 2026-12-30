@@ -13,9 +13,9 @@ import dev.reader.bookio.api.source.BookSource
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
 import dev.reader.core.domain.repo.BookRepository
+import dev.reader.feature.reader.pagination.GridTextMeasurer
 import dev.reader.feature.reader.pagination.PaginationEngine
 import dev.reader.feature.reader.pagination.TapResolver
-import dev.reader.feature.reader.pagination.TextMeasurer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -97,8 +97,8 @@ class ReaderViewModelTest {
         location = "/tmp/book.pdf",
     )
 
-    // Текст: "Текст [1] продолжение" (21 символ). Геометрия теста: плотность 1,
-    // шрифт 18sp => ~9px на символ; тап в x=78 даёт смещение 6 — начало "[1]".
+    // Текст: «Текст [1] продолжение» (21 символ). Сетка измерителя: 9px на символ,
+    // 20px на строку; тап в x=78 даёт смещение 8 — внутри «[1]» [6, 9).
     private val document = BookDocument(
         title = "Тестовая книга",
         chapters = listOf(
@@ -124,6 +124,9 @@ class ReaderViewModelTest {
     private lateinit var repository: FakeBookRepository
     private lateinit var viewModel: ReaderViewModel
 
+    // Детерминированная сетка: 25 символов в строке (текст теста — в одну строку).
+    private val measurer = GridTextMeasurer(charsPerLine = 25, charWidthPx = 9f)
+
     @Before
     fun setup() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
@@ -143,9 +146,8 @@ class ReaderViewModelTest {
         bookRepository = repo,
         documentLoader = FakeLoader(document),
         fixedLayoutRendererFactory = factory,
-        // 1 строка на блок — текст гарантированно в одну строку.
-        paginationEngine = PaginationEngine(TextMeasurer { _, _, _ -> 1 }),
-        tapResolver = TapResolver(),
+        paginationEngine = PaginationEngine(measurer),
+        tapResolver = TapResolver(measurer),
     )
 
     /** Открывает книгу и задаёт геометрию (ширина 1000px, высота 500px, плотность 1). */
@@ -173,8 +175,8 @@ class ReaderViewModelTest {
     fun `tap on footnote reference opens popup`() = runTest {
         openBookWithGeometry()
 
-        // Тап: y=30 => строка 0; x=78 => смещение 6 символов => span "[1]".
-        viewModel.onTap(xPx = 78f, yPx = 30f)
+        // Тап по блоку 0: y=30 => строка 0; x=78 => смещение 8 символов => span «[1]».
+        viewModel.onTap(placedIndex = 0, xPx = 78f, yPx = 30f)
 
         val popup = viewModel.uiState.value.footnotePopup
         assertNotNull("ожидалась всплывающая сноска", popup)
@@ -186,7 +188,17 @@ class ReaderViewModelTest {
     fun `tap on plain text does not open popup`() = runTest {
         openBookWithGeometry()
 
-        viewModel.onTap(xPx = 30f, yPx = 30f) // смещение ~0 => span "Текст ", без сноски
+        viewModel.onTap(placedIndex = 0, xPx = 30f, yPx = 30f) // смещение ~3 => span «Текст », без сноски
+
+        assertNull(viewModel.uiState.value.footnotePopup)
+    }
+
+    @Test
+    fun `tap outside blocks does not open popup`() = runTest {
+        openBookWithGeometry()
+
+        // Индекс блока за границами страницы — тап игнорируется.
+        viewModel.onTap(placedIndex = 42, xPx = 78f, yPx = 30f)
 
         assertNull(viewModel.uiState.value.footnotePopup)
     }
@@ -195,7 +207,7 @@ class ReaderViewModelTest {
     fun `dismiss footnote closes popup`() = runTest {
         openBookWithGeometry()
 
-        viewModel.onTap(xPx = 78f, yPx = 30f)
+        viewModel.onTap(placedIndex = 0, xPx = 78f, yPx = 30f)
         assertNotNull(viewModel.uiState.value.footnotePopup)
 
         viewModel.dismissFootnote()

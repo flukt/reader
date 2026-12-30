@@ -9,79 +9,163 @@ import org.junit.Test
 
 class TapResolverTest {
 
-    private val resolver = TapResolver()
-
-    // Одна строка: "Текст [1] продолжение" => 21 символ.
-    private val paragraph = Block.Text(
-        listOf(
-            Span("Текст "),            // [0, 6)
-            Span("[1]", footnoteId = "fn1"), // [6, 9)
-            Span(" продолжение"),      // [9, 21)
-        ),
-    )
-
-    private val chapter = Chapter("ch", null, listOf(paragraph))
+    // Сетка: 10 символов в строке, 10px на символ; высота строки — из PageConfig (13.5px).
+    private val measurer = GridTextMeasurer(charsPerLine = 10, charWidthPx = 10f)
+    private val resolver = TapResolver(measurer)
 
     private val config = PageConfig(widthPx = 1000, heightPx = 500, marginPx = 0, fontSizePx = 10f)
 
-    /** Измеритель с большим числом символов на строку — текст гарантированно в одну строку. */
-    private val oneLineMeasurer = TextMeasurer { _, _, _ -> 1 }
+    // «Текст [1] продолжение» => 21 символ; строки расклада: [0,10), [10,20), [20,21).
+    private val paragraph = Block.Text(
+        listOf(
+            Span("Текст "),                   // [0, 6)
+            Span("[1]", footnoteId = "fn1"),  // [6, 9)
+            Span(" продолжение"),             // [9, 21)
+        ),
+    )
 
-    private val page = PaginationEngine(oneLineMeasurer).paginate(chapter, config)[0]
+    private fun paginate(vararg blocks: Block): List<Page> =
+        PaginationEngine(measurer).paginate(Chapter("ch", null, blocks.toList()), config)
 
     @Test
     fun `tap on plain span returns it`() {
-        val span = resolver.resolveSpan(page, lineIndex = 0, charOffsetInLine = 2)
+        val placed = paginate(paragraph)[0].blocks.single()
+        // x=20 => символ 2 строки 0 => span «Текст ».
+        val span = resolver.resolveSpan(placed, config, xPx = 20f, yPx = 5f)
         assertEquals("Текст ", span?.text)
         assertNull(span?.footnoteId)
     }
 
     @Test
     fun `tap on footnote reference returns span with footnoteId`() {
-        // "[1]" начинается с 6-го символа.
-        val span = resolver.resolveSpan(page, lineIndex = 0, charOffsetInLine = 7)
+        val placed = paginate(paragraph)[0].blocks.single()
+        // «[1]» покрывает символы 6..8: строка 0, x=65 => символ 6.
+        val span = resolver.resolveSpan(placed, config, xPx = 65f, yPx = 5f)
         assertEquals("[1]", span?.text)
         assertEquals("fn1", span?.footnoteId)
     }
 
     @Test
-    fun `tap beyond text clamps to last span`() {
-        val span = resolver.resolveSpan(page, lineIndex = 0, charOffsetInLine = 500)
+    fun `tap on second line resolves by line metrics`() {
+        val placed = paginate(paragraph)[0].blocks.single()
+        // y=25 => строка 1 ([10,20)); x=15 => символ внутри строки 1 => абсолютный оффсет 11.
+        val span = resolver.resolveSpan(placed, config, xPx = 15f, yPx = 25f)
         assertEquals(" продолжение", span?.text)
     }
 
     @Test
-    fun `negative coordinates return null`() {
-        assertNull(resolver.resolveSpan(page, lineIndex = -1, charOffsetInLine = 0))
-        assertNull(resolver.resolveSpan(page, lineIndex = 0, charOffsetInLine = -5))
+    fun `footnote link on second line resolves`() {
+        // «0123456789 [2]» => 14 символов; «[2]» попадает на вторую строку расклада.
+        val block = Block.Text(listOf(Span("0123456789 "), Span("[2]", footnoteId = "fn2")))
+        val placed = paginate(block)[0].blocks.single()
+        // Строка 1 (y=25), x=15 => символ внутри строки 1 => абсолютный оффсет 11 => span «[2]» [11,14).
+        val span = resolver.resolveSpan(placed, config, xPx = 15f, yPx = 25f)
+        assertEquals("fn2", span?.footnoteId)
     }
 
     @Test
-    fun `tap outside page lines returns null`() {
-        assertNull(resolver.resolveSpan(page, lineIndex = 42, charOffsetInLine = 0))
-    }
-
-    @Test
-    fun `multi-line block resolves by line offset`() {
-        // Блок из двух строк по 10 символов; сноска на второй строке.
-        val twoLineChapter = Chapter(
-            "ch", null,
+    fun `tap in sliced block accounts for char offset`() {
+        // Блок на 32 символа => 4 строки; по 2 строки на страницу => слайс второй страницы [20, 32).
+        val block = Block.Text(
             listOf(
-                Block.Text(
-                    listOf(
-                        Span("0123456789"),
-                        Span("[2]", footnoteId = "fn2"),
-                    ),
-                ),
+                Span("a".repeat(20)),
+                Span("[3]", footnoteId = "fn3"), // абсолютные символы [20, 23)
+                Span("z".repeat(9)),
             ),
         )
-        val twoLinePage = PaginationEngine(TextMeasurer { _, _, _ -> 2 })
-            .paginate(twoLineChapter, config)[0]
+        val twoLinesPerPage = PageConfig(
+            widthPx = 1000, heightPx = 20, marginPx = 0, fontSizePx = 10f, lineHeightMultiplier = 1f,
+        )
+        val pages = PaginationEngine(measurer).paginate(Chapter("ch", null, listOf(block)), twoLinesPerPage)
+        assertEquals(2, pages.size)
+        val secondSlice = pages[1].blocks.single()
+        assertEquals(20, secondSlice.charStartInBlock)
 
-        // Строка 0, символ 5 — первый span.
-        assertEquals("0123456789", resolver.resolveSpan(twoLinePage, 0, 5)?.text)
-        // charsPerLine = ceil(13/2) = 7: строка 1 покрывает смещения [7, 13).
-        // Символ 3 второй строки => offset 7+3=10 => span "[2]" [10, 13).
-        assertEquals("fn2", resolver.resolveSpan(twoLinePage, 1, 3)?.footnoteId)
+        // «[3]» начинается с 20-го символа => первый символ слайса; тап по первой строке слайса.
+        val span = resolver.resolveSpan(secondSlice, twoLinesPerPage, xPx = 5f, yPx = 5f)
+        assertEquals("fn3", span?.footnoteId)
+    }
+
+    @Test
+    fun `tap beyond line end clamps to nearest character`() {
+        val placed = paginate(paragraph)[0].blocks.single()
+        // Строка 0 — 10 символов; x=200 => символ 9 строки (зажат) => span « продолжение» [9,21).
+        val span = resolver.resolveSpan(placed, config, xPx = 200f, yPx = 5f)
+        assertEquals(" продолжение", span?.text)
+    }
+
+    @Test
+    fun `non-text blocks do not resolve`() {
+        // Изображение.
+        val imagePage = paginate(Block.Image(resourceRef = "i.png"))[0]
+        assertNull(resolver.resolveSpan(imagePage.blocks.single(), config, 10f, 10f))
+
+        // Таблица (даже со span'ом-сноской — хит-тестинг таблиц вне скоупа).
+        val table = Block.Table(
+            listOf(Block.Table.Row(listOf(Block.Table.Cell(listOf(Span("x", footnoteId = "fn")))))),
+        )
+        val tablePage = paginate(table)[0]
+        assertNull(resolver.resolveSpan(tablePage.blocks.single(), config, 10f, 10f))
+
+        // Заголовок (span'ов нет).
+        val headingPage = paginate(Block.Heading(1, "Заголовок"))[0]
+        assertNull(resolver.resolveSpan(headingPage.blocks.single(), config, 10f, 5f))
+    }
+
+    @Test
+    fun `text block without spans does not resolve`() {
+        val placed = PlacedBlock(
+            block = Block.Text(emptyList()),
+            startLineOnPage = 0,
+            lineOffsetInBlock = 0,
+            lineCount = 1,
+        )
+        assertNull(resolver.resolveSpan(placed, config, 10f, 5f))
+    }
+
+    @Test
+    fun `empty slice does not resolve`() {
+        val placed = PlacedBlock(
+            block = paragraph,
+            startLineOnPage = 0,
+            lineOffsetInBlock = 0,
+            lineCount = 1,
+            charStartInBlock = 5,
+            charEndInBlock = 5, // пустой слайс
+        )
+        assertNull(resolver.resolveSpan(placed, config, 10f, 5f))
+    }
+
+    @Test
+    fun `font scale is applied to hit-testing`() {
+        // Блок с fontScale=2: измеритель должен получить удвоенный размер шрифта.
+        val recording = RecordingMeasurer()
+        val resolver2 = TapResolver(recording)
+        val block = Block.Text(listOf(Span("abcde")), fontScale = 2f)
+        val placed = PaginationEngine(recording)
+            .paginate(Chapter("ch", null, listOf(block)), config)[0].blocks.single()
+
+        resolver2.resolveSpan(placed, config, xPx = 5f, yPx = 5f)
+        assertEquals(config.fontSizePx * 2f, recording.lastFontSizePx!!)
+    }
+
+    /** Измеритель, запоминающий размер шрифта последнего вызова charOffsetAt. */
+    private class RecordingMeasurer : TextMeasurer {
+        var lastFontSizePx: Float? = null
+        override fun layoutLines(text: String, widthPx: Int, fontSizePx: Float): List<TextLine> {
+            return GridTextMeasurer(charsPerLine = 10).layoutLines(text, widthPx, fontSizePx)
+        }
+
+        override fun charOffsetAt(
+            text: String,
+            widthPx: Int,
+            fontSizePx: Float,
+            lineHeightPx: Float,
+            xPx: Float,
+            yPx: Float,
+        ): Int? {
+            lastFontSizePx = fontSizePx
+            return GridTextMeasurer(charsPerLine = 10).charOffsetAt(text, widthPx, fontSizePx, lineHeightPx, xPx, yPx)
+        }
     }
 }

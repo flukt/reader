@@ -1,5 +1,6 @@
 package dev.reader.feature.reader.pagination
 
+import android.graphics.Typeface
 import android.text.StaticLayout
 import android.text.TextPaint
 import dev.reader.bookio.api.model.Block
@@ -8,20 +9,81 @@ import dev.reader.bookio.api.model.plainText
 import kotlin.math.ceil
 import kotlin.math.max
 
-/** Измерение текста: сколько строк займёт текст при данной ширине и размере шрифта (px). */
-fun interface TextMeasurer {
-    fun lineCount(text: String, widthPx: Int, fontSizePx: Float): Int
+/** Строка текста: символьные границы [startChar, endChar) внутри текста блока. */
+data class TextLine(val startChar: Int, val endChar: Int)
+
+/**
+ * Измерение текста для пагинации и хит-тестинга тапов.
+ * Продакшен-реализация — [StaticLayoutTextMeasurer]; юнит-тесты используют фейки.
+ */
+interface TextMeasurer {
+    /** Полный расклад текста по строкам: границы каждой строки в символах (перенос по словам, без переносов). */
+    fun layoutLines(text: String, widthPx: Int, fontSizePx: Float): List<TextLine>
+
+    /**
+     * Символьное смещение в точке (xPx, yPx) относительно верхнего левого угла текстового блока.
+     *
+     * Строка определяется по [lineHeightPx] — высоте строки рендера (Compose кладёт строки
+     * ровно по ней), а символьное смещение внутри строки — по горизонтальным метрикам расклада:
+     * переносы у движков совпадают, различается лишь межстрочный интервал. Координаты за
+     * пределами расклада зажимаются к ближайшей строке/символу; null — для пустого текста.
+     */
+    fun charOffsetAt(
+        text: String,
+        widthPx: Int,
+        fontSizePx: Float,
+        lineHeightPx: Float,
+        xPx: Float,
+        yPx: Float,
+    ): Int?
+
+    /** Сколько строк займёт текст (производно от [layoutLines]). */
+    fun lineCount(text: String, widthPx: Int, fontSizePx: Float): Int = layoutLines(text, widthPx, fontSizePx).size
 }
 
-/** Реализация на android.text.StaticLayout (продакшен). */
-class StaticLayoutTextMeasurer : TextMeasurer {
-    private val paint = TextPaint()
+/**
+ * Реализация на android.text.StaticLayout (продакшен).
+ *
+ * [bodyTypeface] — шрифт основного текста книги: тот же, что у Compose-рендера
+ * (`FontFamily.Serif` в теме designsystem). Расхождения метрик шрифтов между
+ * измерением и рендером ломают и переносы строк, и хит-тестинг тапов.
+ */
+class StaticLayoutTextMeasurer(
+    bodyTypeface: Typeface = Typeface.SERIF,
+) : TextMeasurer {
+    private val paint = TextPaint().apply { typeface = bodyTypeface }
 
-    override fun lineCount(text: String, widthPx: Int, fontSizePx: Float): Int {
-        if (text.isBlank() || widthPx <= 0) return 0
+    override fun layoutLines(text: String, widthPx: Int, fontSizePx: Float): List<TextLine> {
+        if (text.isEmpty() || widthPx <= 0) return emptyList()
+        val layout = buildLayout(text, widthPx, fontSizePx)
+        return (0 until layout.lineCount).map { i ->
+            TextLine(layout.getLineStart(i), layout.getLineEnd(i))
+        }
+    }
+
+    override fun charOffsetAt(
+        text: String,
+        widthPx: Int,
+        fontSizePx: Float,
+        lineHeightPx: Float,
+        xPx: Float,
+        yPx: Float,
+    ): Int? {
+        if (text.isEmpty() || widthPx <= 0) return null
+        val layout = buildLayout(text, widthPx, fontSizePx)
+        // Строка — по высоте строки рендера (Compose кладёт строки ровно по ней);
+        // символ внутри строки — по горизонтальным метрикам расклада.
+        val line = if (lineHeightPx > 0f) {
+            (yPx / lineHeightPx).toInt().coerceIn(0, layout.lineCount - 1)
+        } else {
+            layout.getLineForVertical(yPx.toInt())
+        }
+        return layout.getOffsetForHorizontal(line, xPx)
+    }
+
+    private fun buildLayout(text: String, widthPx: Int, fontSizePx: Float): StaticLayout {
         paint.textSize = fontSizePx
-        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx).build()
-        return layout.lineCount
+        return StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx).build()
     }
 }
 
@@ -49,9 +111,10 @@ data class PageConfig(
 /**
  * Размещённый на странице блок с учётом разрыва длинных блоков между страницами.
  *
- * Для текстовых блоков [lineCount]/[lineOffsetInBlock] — строки; для таблиц
- * ([Block.Table]) — строки таблицы со смещением в [rowOffsetInBlock];
- * для изображений блок размещается целиком (lineOffsetInBlock = 0).
+ * Для текстовых блоков [lineCount]/[lineOffsetInBlock] — строки; символьный слайс блока —
+ * [charStartInBlock, charEndInBlock) (границы совпадают с границами строк расклада,
+ * поэтому слова не рвутся между страницами). Для таблиц ([Block.Table]) — строки таблицы
+ * со смещением в [rowOffsetInBlock]; для изображений блок размещается целиком.
  */
 data class PlacedBlock(
     val block: Block,
@@ -63,6 +126,10 @@ data class PlacedBlock(
     val lineCount: Int,
     /** Смещение первой строки таблицы внутри [Block.Table.rows]; 0 — для остальных блоков. */
     val rowOffsetInBlock: Int = 0,
+    /** Начало символьного слайса блока; осмысленно для [Block.Text]/[Block.Heading]. */
+    val charStartInBlock: Int = 0,
+    /** Конец символьного слайса блока (исключая); осмысленно для [Block.Text]/[Block.Heading]. */
+    val charEndInBlock: Int = 0,
 )
 
 data class Page(
@@ -74,13 +141,11 @@ data class Page(
 /**
  * Движок пагинации: жадно раскладывает блоки главы по страницам.
  *
- *  - текст/заголовки режутся по строкам между страницами;
+ *  - текст/заголовки режутся по строкам между страницами; граница слайса — начало строки
+ *    расклада (слово не рвётся), слайсы тайлятся по тексту блока ровно один раз;
  *  - изображения ([Block.Image]) не режутся: если не помещаются в остаток страницы —
  *    переносятся на следующую целиком (выше страницы — переполнение с прокруткой);
  *  - таблицы ([Block.Table]) режутся по строкам ячеек.
- *
- * Символьная точность разрыва текста — TODO этапа реализации: сейчас граница
- * определяется только числом строк.
  */
 class PaginationEngine(private val measurer: TextMeasurer) {
 
@@ -162,26 +227,35 @@ class PaginationEngine(private val measurer: TextMeasurer) {
 
                     // CSS-сабсет font-size: множитель блока применяется к размеру шрифта страницы.
                     val fontSizePx = config.fontSizePx * ((block as? Block.Text)?.fontScale ?: 1f)
-                    var lines = measurer.lineCount(text, config.contentWidthPx, fontSizePx)
-                    if (lines <= 0) lines = 1
+                    val lines = measurer.layoutLines(text, config.contentWidthPx, fontSizePx)
+                    if (lines.isEmpty()) continue
 
-                    var offsetInBlock = 0
-                    while (offsetInBlock < lines) {
+                    var lineOffset = 0
+                    while (lineOffset < lines.size) {
                         val free = config.linesPerPage - usedLines
                         if (free <= 0) {
                             flush()
                             continue
                         }
-                        val take = minOf(lines - offsetInBlock, free)
+                        val take = minOf(lines.size - lineOffset, free)
+                        // Границы слайса — границы строк расклада: слово не рвётся между страницами.
+                        // Конец слайса = начало следующей строки (или конец текста): гарантируем,
+                        // что на границе страниц не теряется ни один символ (включая завершающие пробелы).
+                        val charStart = lines[lineOffset].startChar
+                        val charEnd =
+                            if (lineOffset + take < lines.size) lines[lineOffset + take].startChar
+                            else text.length
                         current += PlacedBlock(
                             block = block,
                             startLineOnPage = usedLines,
-                            lineOffsetInBlock = offsetInBlock,
+                            lineOffsetInBlock = lineOffset,
                             lineCount = take,
+                            charStartInBlock = charStart,
+                            charEndInBlock = charEnd,
                         )
                         usedLines += take
-                        offsetInBlock += take
-                        if (offsetInBlock < lines) flush()
+                        lineOffset += take
+                        if (lineOffset < lines.size) flush()
                     }
                 }
             }

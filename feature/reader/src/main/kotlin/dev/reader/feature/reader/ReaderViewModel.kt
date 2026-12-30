@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
-import kotlin.math.floor
 
 data class ChapterSummary(val index: Int, val title: String)
 
@@ -107,10 +106,14 @@ class ReaderViewModel @Inject constructor(
 
     /** Вызывается экраном после измерения геометрии (размер и плотность экрана). */
     fun onPageGeometryChanged(widthPx: Int, heightPx: Int, density: Float) {
+        // Типографика — из [ReaderTypography] (размеры — из темы designsystem):
+        // те же константы использует Compose-рендер блоков.
         pageConfig = PageConfig(
             widthPx = widthPx,
             heightPx = heightPx,
-            fontSizePx = DEFAULT_FONT_SIZE_SP * density,
+            marginPx = (ReaderTypography.MARGIN_DP * density).toInt(),
+            fontSizePx = ReaderTypography.FONT_SIZE_SP * density,
+            lineHeightMultiplier = ReaderTypography.LINE_HEIGHT_MULTIPLIER,
         )
         pagesByChapter.clear()
         repaginate()
@@ -151,19 +154,17 @@ class ReaderViewModel @Inject constructor(
     }
 
     /**
-     * Тап по странице: резолвим строку/символ в span; если это ссылка на сноску —
-     * показываем всплывающую подсказку (требование: без перехода в конец книги).
+     * Тап по текстовому блоку страницы: координаты локальны блоку (pointerInput внутри блока),
+     * [placedIndex] — индекс блока на странице. Хит-тестинг — по метрикам измерителя
+     * ([TapResolver]); если это ссылка на сноску — показываем всплывающую подсказку
+     * (требование: без перехода в конец книги).
      */
-    fun onTap(xPx: Float, yPx: Float) {
-        val state = _uiState.value
-        val page = state.page ?: return
+    fun onTap(placedIndex: Int, xPx: Float, yPx: Float) {
+        val page = _uiState.value.page ?: return
         val config = pageConfig ?: return
+        val placed = page.blocks.getOrNull(placedIndex) ?: return
 
-        val lineIndex = floor((yPx - config.marginPx) / config.lineHeightPx).toInt()
-        val averageCharWidthPx = config.fontSizePx * AVERAGE_CHAR_WIDTH_RATIO
-        val charOffsetInLine = floor((xPx - config.marginPx) / averageCharWidthPx).toInt().coerceAtLeast(0)
-
-        val span = tapResolver.resolveSpan(page, lineIndex, charOffsetInLine) ?: return
+        val span = tapResolver.resolveSpan(placed, config, xPx, yPx) ?: return
         val footnoteId = span.footnoteId ?: return
         val footnote = document?.footnotes?.get(footnoteId) ?: return
 
@@ -263,8 +264,6 @@ class ReaderViewModel @Inject constructor(
     }
 
     private companion object {
-        const val DEFAULT_FONT_SIZE_SP = 18f
-        const val AVERAGE_CHAR_WIDTH_RATIO = 0.5f
         val FIXED_EXTENSIONS = setOf("pdf", "djvu", "djv")
     }
 }

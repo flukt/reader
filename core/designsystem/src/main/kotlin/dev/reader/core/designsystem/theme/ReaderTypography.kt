@@ -7,14 +7,23 @@ import androidx.compose.ui.unit.sp
 import dev.reader.core.designsystem.font.BundledFonts
 
 /**
+ * Размер шрифта основного текста книги (sp) — единый источник истины для геометрии
+ * пагинации ([dev.reader.feature.reader.pagination.PageConfig]) и рендера.
+ */
+const val BODY_FONT_SIZE_SP = 18f
+
+/** Высота строки основного текста книги (sp). */
+const val BODY_LINE_HEIGHT_SP = 26f
+
+/**
  * Типографика читалки. Базовый шрифт текста книги выбирается пользователем
  * (см. [BundledFonts]); UI-шрифты — системные.
  */
 val ReaderTypography: Typography = Typography().copy(
     bodyLarge = TextStyle(
         fontFamily = FontFamily.Serif, // заменяется на выбранный шрифт книги в ReaderScreen
-        fontSize = 18.sp,
-        lineHeight = 26.sp,
+        fontSize = BODY_FONT_SIZE_SP.sp,
+        lineHeight = BODY_LINE_HEIGHT_SP.sp,
     ),
 )
 

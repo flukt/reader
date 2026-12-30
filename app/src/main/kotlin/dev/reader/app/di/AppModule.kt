@@ -95,7 +95,7 @@ object AppProvidersModule {
 
     @Provides
     @Singleton
-    fun tapResolver(): TapResolver = TapResolver()
+    fun tapResolver(): TapResolver = TapResolver(StaticLayoutTextMeasurer())
 
     @Provides
     @Singleton

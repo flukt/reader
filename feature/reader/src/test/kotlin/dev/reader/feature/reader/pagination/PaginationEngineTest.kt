@@ -3,15 +3,10 @@ package dev.reader.feature.reader.pagination
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.Chapter
 import dev.reader.bookio.api.model.Span
+import dev.reader.bookio.api.model.plainText
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.ceil
-
-/** Детерминированный измеритель: фиксированное число символов на строку. */
-private class FakeMeasurer(private val charsPerLine: Int) : TextMeasurer {
-    override fun lineCount(text: String, widthPx: Int, fontSizePx: Float): Int =
-        if (text.isEmpty()) 0 else ceil(text.length.toDouble() / charsPerLine).toInt()
-}
 
 private fun textBlock(vararg texts: String) = Block.Text(texts.map { Span(it) })
 
@@ -26,7 +21,8 @@ class PaginationEngineTest {
         lineHeightMultiplier = 1f,
     )
 
-    private val engine = PaginationEngine(FakeMeasurer(charsPerLine = 5))
+    // Сетка 5 символов в строке: режет текст на фиксированные куски (как StaticLayout без переносов).
+    private val engine = PaginationEngine(GridTextMeasurer(charsPerLine = 5))
 
     @Test
     fun `empty chapter produces single empty page`() {
@@ -58,11 +54,17 @@ class PaginationEngineTest {
         assertEquals(1, thirdOnFirstPage.lineCount)
         assertEquals(0, thirdOnFirstPage.lineOffsetInBlock)
         assertEquals(4, thirdOnFirstPage.startLineOnPage)
+        // Слайс первой строки блока: символы [0, 5).
+        assertEquals(0, thirdOnFirstPage.charStartInBlock)
+        assertEquals(5, thirdOnFirstPage.charEndInBlock)
 
         assertEquals(1, pages[1].blocks.size)
         val remainder = pages[1].blocks[0]
         assertEquals(1, remainder.lineCount)
         assertEquals(1, remainder.lineOffsetInBlock) // вторая строка того же блока
+        // Слайс второй строки: символы [5, 10).
+        assertEquals(5, remainder.charStartInBlock)
+        assertEquals(10, remainder.charEndInBlock)
     }
 
     @Test
@@ -73,6 +75,14 @@ class PaginationEngineTest {
         val pages = engine.paginate(chapter, config)
         assertEquals(3, pages.size)
         assertEquals(listOf(5, 5, 2), pages.map { it.blocks.sumOf { b -> b.lineCount } })
+
+        // Слайсы тайлятся по тексту: [0,25), [25,50), [50,60).
+        val slices = pages.map { page ->
+            val placed = page.blocks.single()
+            longText.substring(placed.charStartInBlock, placed.charEndInBlock)
+        }
+        assertEquals(listOf(25, 25, 10), slices.map { it.length })
+        assertEquals(longText, slices.joinToString(""))
     }
 
     @Test
@@ -91,6 +101,80 @@ class PaginationEngineTest {
         )
         val pages = engine.paginate(chapter, config)
         assertEquals(listOf(0, 1), pages.map { it.index })
+    }
+
+    // ---------- разрыв по словам и тайлинг слайсов ----------
+
+    @Test
+    fun `page break falls on word boundary`() {
+        // Перенос по словам (макс. 10 символов в строке):
+        // строки [0,9)="aaaa bbbb", [10,19)="cccc dddd", [20,29)="eeee ffff".
+        val wrapEngine = PaginationEngine(WordWrapMeasurer(maxChars = 10))
+        val twoLinesPerPage = PageConfig(
+            widthPx = 1000, heightPx = 20, marginPx = 0, fontSizePx = 10f, lineHeightMultiplier = 1f,
+        )
+        val text = "aaaa bbbb cccc dddd eeee ffff"
+        val pages = wrapEngine.paginate(Chapter("ch", null, listOf(textBlock(text))), twoLinesPerPage)
+        assertEquals(2, pages.size)
+
+        // Первая страница: 2 строки; конец слайса — начало третьей строки (слово «eeee» целое).
+        val first = pages[0].blocks.single()
+        assertEquals(2, first.lineCount)
+        assertEquals(0, first.charStartInBlock)
+        assertEquals(20, first.charEndInBlock)
+        assertEquals("aaaa bbbb cccc dddd ", text.substring(first.charStartInBlock, first.charEndInBlock))
+
+        // Вторая страница: остаток блока, слайс начинается с границы слова.
+        val second = pages[1].blocks.single()
+        assertEquals(1, second.lineCount)
+        assertEquals(20, second.charStartInBlock)
+        assertEquals(text.length, second.charEndInBlock)
+        assertEquals("eeee ffff", text.substring(second.charStartInBlock, second.charEndInBlock))
+    }
+
+    @Test
+    fun `slices tile word-wrapped text exactly once`() {
+        // Длинный текст с переносами по словам: слайсы страниц склеиваются в исходный текст.
+        val wrapEngine = PaginationEngine(WordWrapMeasurer(maxChars = 12))
+        val text = (1..40).joinToString(" ") { "слово$it" }
+        val pages = wrapEngine.paginate(Chapter("ch", null, listOf(textBlock(text))), config)
+
+        assertTrue("страниц должно быть больше одной", pages.size > 1)
+        val slices = StringBuilder()
+        for (page in pages) {
+            for (placed in page.blocks) {
+                val blockText = placed.block.plainText()
+                assertTrue(
+                    "границы слайса внутри текста блока",
+                    placed.charStartInBlock in 0..blockText.length &&
+                        placed.charEndInBlock in placed.charStartInBlock..blockText.length,
+                )
+                slices.append(blockText.substring(placed.charStartInBlock, placed.charEndInBlock))
+            }
+        }
+        assertEquals(text, slices.toString())
+    }
+
+    @Test
+    fun `heading is sliced by characters`() {
+        // Заголовок на 12 символов при 5 символах в строке => 3 строки; по 2 строки на страницу.
+        val headingEngine = PaginationEngine(GridTextMeasurer(charsPerLine = 5))
+        val twoLinesPerPage = PageConfig(
+            widthPx = 1000, heightPx = 20, marginPx = 0, fontSizePx = 10f, lineHeightMultiplier = 1f,
+        )
+        val chapter = Chapter("ch", null, listOf(Block.Heading(1, "x".repeat(12))))
+        val pages = headingEngine.paginate(chapter, twoLinesPerPage)
+        assertEquals(2, pages.size)
+
+        val first = pages[0].blocks.single()
+        assertEquals(2, first.lineCount)
+        assertEquals(0, first.charStartInBlock)
+        assertEquals(10, first.charEndInBlock)
+
+        val second = pages[1].blocks.single()
+        assertEquals(1, second.lineCount) // остаток: одна строка [10, 12)
+        assertEquals(10, second.charStartInBlock)
+        assertEquals(12, second.charEndInBlock)
     }
 
     // ---------- изображения ----------
@@ -229,9 +313,65 @@ class PaginationEngineTest {
     /** Измеритель, запоминающий размер шрифта последнего вызова. */
     private class RecordingMeasurer : TextMeasurer {
         var lastFontSizePx: Float? = null
-        override fun lineCount(text: String, widthPx: Int, fontSizePx: Float): Int {
+        private val grid = GridTextMeasurer(charsPerLine = 5)
+
+        override fun layoutLines(text: String, widthPx: Int, fontSizePx: Float): List<TextLine> {
             lastFontSizePx = fontSizePx
-            return if (text.isEmpty()) 0 else ceil(text.length.toDouble() / 5).toInt()
+            return grid.layoutLines(text, widthPx, fontSizePx)
+        }
+
+        override fun charOffsetAt(
+            text: String,
+            widthPx: Int,
+            fontSizePx: Float,
+            lineHeightPx: Float,
+            xPx: Float,
+            yPx: Float,
+        ): Int? = grid.charOffsetAt(text, widthPx, fontSizePx, lineHeightPx, xPx, yPx)
+    }
+
+    /**
+     * Измеритель с переносом по словам: строка не длиннее [maxChars] символов, слова не рвутся;
+     * границы строк — концы слов (завершающие пробелы в строку не входят).
+     */
+    private class WordWrapMeasurer(private val maxChars: Int) : TextMeasurer {
+        // Хит-тестинг в тестах пагинации не используется — делегируем сетке.
+        private val grid = GridTextMeasurer(charsPerLine = 10)
+
+        override fun charOffsetAt(
+            text: String,
+            widthPx: Int,
+            fontSizePx: Float,
+            lineHeightPx: Float,
+            xPx: Float,
+            yPx: Float,
+        ): Int? = grid.charOffsetAt(text, widthPx, fontSizePx, lineHeightPx, xPx, yPx)
+
+        override fun layoutLines(text: String, widthPx: Int, fontSizePx: Float): List<TextLine> {
+            if (text.isEmpty()) return emptyList()
+            val lines = mutableListOf<TextLine>()
+            var lineStart = 0
+            var wordEnd = 0 // конец последнего слова текущей строки
+            var cursor = 0
+            while (cursor < text.length) {
+                val spaceIdx = text.indexOf(' ', cursor)
+                val nextWordEnd = if (spaceIdx == -1) text.length else spaceIdx
+                val exceeds = nextWordEnd - lineStart > maxChars && wordEnd > lineStart
+                if (exceeds) {
+                    lines += TextLine(lineStart, wordEnd)
+                    // Новая строка начинается после пробелов.
+                    var start = wordEnd
+                    while (start < text.length && text[start] == ' ') start++
+                    lineStart = start
+                    cursor = start
+                    wordEnd = 0
+                } else {
+                    wordEnd = nextWordEnd
+                    cursor = if (spaceIdx == -1) text.length else spaceIdx + 1
+                }
+            }
+            if (wordEnd > lineStart) lines += TextLine(lineStart, wordEnd)
+            return lines
         }
     }
 }

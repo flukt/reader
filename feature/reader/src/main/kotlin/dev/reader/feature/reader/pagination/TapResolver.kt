@@ -3,42 +3,50 @@ package dev.reader.feature.reader.pagination
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.Span
 import dev.reader.bookio.api.model.plainText
-import kotlin.math.max
 
 /**
- * Разрешение тапа по странице в span (для всплывающих сносок).
+ * Разрешение тапа по текстовому блоку в span (для всплывающих сносок).
  *
- * Скелет использует равномерную approximation «символов на строку»;
- * точный hit-testing через метрики StaticLayout — TODO этапа реализации.
+ * Хит-тестинг — по метрикам [TextMeasurer] (продакшен — StaticLayout): тап приходит
+ * в локальных координатах блока (pointerInput внутри блока), резолвер раскладывает
+ * символьный слайс блока и находит символ под точкой. Не-текстовые блоки (таблицы,
+ * изображения, заголовки) не резолвятся — null.
  */
-class TapResolver {
+class TapResolver(private val measurer: TextMeasurer) {
 
     /**
-     * @param lineIndex строка на странице (0-based, отсчёт от верхнего края контента)
-     * @param charOffsetInLine примерное смещение в символах внутри строки
-     * @return span под тапом или null, если тап пришёлся мимо текста/сносок
+     * @param placed блок, размещённый на странице (с символьным слайсом [PlacedBlock.charStartInBlock],
+     *   [PlacedBlock.charEndInBlock]).
+     * @param config геометрия страницы (ширина контента и размер шрифта).
+     * @param xPx координата тапа относительно левого края блока.
+     * @param yPx координата тапа относительно верхнего края блока.
+     * @return span под тапом или null, если блок не текстовый/без span'ов/пустого слайса.
      */
-    fun resolveSpan(page: Page, lineIndex: Int, charOffsetInLine: Int): Span? {
-        if (lineIndex < 0 || charOffsetInLine < 0) return null
+    fun resolveSpan(placed: PlacedBlock, config: PageConfig, xPx: Float, yPx: Float): Span? {
+        val block = placed.block as? Block.Text ?: return null
+        if (block.spans.isEmpty()) return null
 
-        val placed = page.blocks.firstOrNull {
-            lineIndex in it.startLineOnPage until (it.startLineOnPage + it.lineCount)
-        } ?: return null
+        val text = block.plainText()
+        val from = placed.charStartInBlock.coerceIn(0, text.length)
+        val until = placed.charEndInBlock.coerceIn(from, text.length)
+        if (from == until) return null
 
-        val text = placed.block.plainText()
-        if (text.isBlank()) return null
+        // Раскладываем слайс: он начинается с границы строки расклада, поэтому его переносы
+        // совпадают с переносами полного текста блока. Высота строки — та же, что у рендера
+        // (Compose кладёт строки ровно по config.lineHeightPx * fontScale).
+        val slice = text.substring(from, until)
+        val fontScale = block.fontScale ?: 1f
+        val fontSizePx = config.fontSizePx * fontScale
+        val lineHeightPx = config.lineHeightPx * fontScale
+        val offsetInSlice = measurer.charOffsetAt(slice, config.contentWidthPx, fontSizePx, lineHeightPx, xPx, yPx)
+            ?: return null
+        val offsetInText = (from + offsetInSlice).coerceIn(0, text.length - 1)
 
-        val totalLines = placed.lineCount
-        val charsPerLine = max(1, (text.length + totalLines - 1) / totalLines) // ceil
-        val lineInBlock = (lineIndex - placed.startLineOnPage) + placed.lineOffsetInBlock
-        val offsetInText = (lineInBlock * charsPerLine + charOffsetInLine).coerceIn(0, text.length - 1)
-
-        val spans = (placed.block as? Block.Text)?.spans ?: return null
         var accumulated = 0
-        for (span in spans) {
+        for (span in block.spans) {
             if (offsetInText < accumulated + span.text.length) return span
             accumulated += span.text.length
         }
-        return spans.lastOrNull()
+        return block.spans.lastOrNull()
     }
 }
