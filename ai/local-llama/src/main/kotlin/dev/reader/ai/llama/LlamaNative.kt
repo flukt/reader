@@ -31,10 +31,12 @@ interface LlamaNative {
     fun prompt(session: Long, text: String, maxTokens: Int)
 
     /**
-     * Следующий фрагмент сгенерированного текста.
-     * @return фрагмент или null — генерация завершена (EOS либо лимит токенов)
+     * Сырые байты следующего piece'а сгенерированного текста (UTF-8).
+     * BPE-токены могут разрывать последовательности между piece'ами —
+     * декодирует [Utf8PieceDecoder] на стороне Kotlin.
+     * @return байты piece'а или null — генерация завершена (EOS либо лимит токенов)
      */
-    fun generateNext(session: Long): String?
+    fun generateNext(session: Long): ByteArray?
 
     /**
      * Запрашивает отмену текущей операции; безопасен из любого потока,
@@ -59,7 +61,7 @@ internal object JniLlamaNative : LlamaNative {
     private external fun nativeLoadModel(path: String): Long
     private external fun nativeCreateSession(modelHandle: Long, contextTokens: Int, threads: Int): Long
     private external fun nativePrompt(session: Long, text: String, maxTokens: Int)
-    private external fun nativeGenerateNext(session: Long): String?
+    private external fun nativeGenerateNext(session: Long): ByteArray?
     private external fun nativeCancel(session: Long)
     private external fun nativeFreeSession(session: Long)
     private external fun nativeFreeModel(handle: Long)
@@ -71,7 +73,7 @@ internal object JniLlamaNative : LlamaNative {
 
     override fun prompt(session: Long, text: String, maxTokens: Int) = nativePrompt(session, text, maxTokens)
 
-    override fun generateNext(session: Long): String? = nativeGenerateNext(session)
+    override fun generateNext(session: Long): ByteArray? = nativeGenerateNext(session)
 
     override fun cancel(session: Long) = nativeCancel(session)
 

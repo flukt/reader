@@ -91,12 +91,22 @@ class LocalLlamaProvider(
         var emitted = 0
         mutex.withLock {
             native.prompt(session, promptText, request.maxTokens)
+            // BPE-токены могут разрывать UTF-8 последовательности между piece'ами —
+            // декодируем с буферизацией неполного хвоста.
+            val decoder = Utf8PieceDecoder()
             // Лимит на стороне Kotlin — защита от провайдера, игнорирующего maxTokens;
             // native-слой ограничивает токены независимо.
             while (emitted < request.maxTokens && currentCoroutineContext().isActive) {
                 val piece = native.generateNext(session) ?: break // EOS или лимит
-                emit(piece)
                 emitted++
+                val text = decoder.decode(piece)
+                if (text.isNotEmpty()) emit(text)
+            }
+            // Поток мог оборваться на середине UTF-8 последовательности:
+            // заменитель для усечённого хвоста.
+            if (currentCoroutineContext().isActive) {
+                val tail = decoder.flush()
+                if (tail.isNotEmpty()) emit(tail)
             }
         }
         // flowOn (а не withContext внутри flow): нативные вызовы — вне главного потока,

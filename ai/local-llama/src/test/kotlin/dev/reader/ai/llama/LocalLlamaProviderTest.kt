@@ -23,8 +23,11 @@ private class FakeLlamaNative : LlamaNative {
     var lastMaxTokens = 0
     var promptError: Exception? = null
 
-    /** Токены, которые возвращает generateNext; исчерпали — null (конец генерации). */
-    var tokens: List<String> = emptyList()
+    /**
+     * Piece'и, которые возвращает generateNext (сырые UTF-8 байты, как настоящий JNI);
+     * исчерпали — null (конец генерации).
+     */
+    var tokens: List<ByteArray> = emptyList()
     var endless = false
 
     private var index = 0
@@ -49,8 +52,8 @@ private class FakeLlamaNative : LlamaNative {
         index = 0
     }
 
-    override fun generateNext(session: Long): String? {
-        if (endless) return "x"
+    override fun generateNext(session: Long): ByteArray? {
+        if (endless) return "x".toByteArray()
         return if (index < tokens.size) tokens[index++] else null
     }
 
@@ -64,6 +67,9 @@ private class FakeLlamaNative : LlamaNative {
         freeModelCalls++
     }
 }
+
+/** UTF-8 байты строки — как piece'и токенов от JNI. */
+private fun String.bytes(): ByteArray = toByteArray()
 
 class LocalLlamaProviderTest {
 
@@ -162,7 +168,7 @@ class LocalLlamaProviderTest {
 
     @Test
     fun `complete streams tokens in order`() = runTest {
-        val native = FakeLlamaNative().apply { tokens = listOf("Раз", " два", " три") }
+        val native = FakeLlamaNative().apply { tokens = listOf("Раз".bytes(), " два".bytes(), " три".bytes()) }
         val provider = loadedProvider(native)
 
         val collected = provider.complete(LlmRequest(prompt = "привет")).toList()
@@ -172,7 +178,7 @@ class LocalLlamaProviderTest {
     @Test
     fun `generation stops when native reports end`() = runTest {
         // Токенов меньше лимита (512 по умолчанию) — поток завершается после null.
-        val native = FakeLlamaNative().apply { tokens = listOf("раз", "два") }
+        val native = FakeLlamaNative().apply { tokens = listOf("раз".bytes(), "два".bytes()) }
         val provider = loadedProvider(native)
 
         val collected = provider.complete(LlmRequest(prompt = "?")).toList()
@@ -181,7 +187,7 @@ class LocalLlamaProviderTest {
 
     @Test
     fun `prompt template includes excerpt and question`() = runTest {
-        val native = FakeLlamaNative().apply { tokens = listOf("ok") }
+        val native = FakeLlamaNative().apply { tokens = listOf("ok".bytes()) }
         val provider = loadedProvider(native)
 
         provider.complete(
@@ -194,7 +200,7 @@ class LocalLlamaProviderTest {
 
     @Test
     fun `prompt without excerpt has no fragment section`() = runTest {
-        val native = FakeLlamaNative().apply { tokens = listOf("ok") }
+        val native = FakeLlamaNative().apply { tokens = listOf("ok".bytes()) }
         val provider = loadedProvider(native)
 
         provider.complete(LlmRequest(prompt = "привет")).collect {}
@@ -236,7 +242,7 @@ class LocalLlamaProviderTest {
 
     @Test
     fun `session is reusable across requests`() = runTest {
-        val native = FakeLlamaNative().apply { tokens = listOf("a", "b") }
+        val native = FakeLlamaNative().apply { tokens = listOf("a".bytes(), "b".bytes()) }
         val provider = loadedProvider(native)
 
         val first = provider.complete(LlmRequest(prompt = "1")).toList()
@@ -245,5 +251,32 @@ class LocalLlamaProviderTest {
         assertEquals(listOf("a", "b"), first)
         assertEquals(listOf("a", "b"), second) // prompt сбрасывает позицию фейка
         assertEquals(1, native.createSessionCalls) // сессия одна на все запросы
+    }
+
+    @Test
+    fun `utf8 sequence split across pieces is reassembled`() = runTest {
+        // Регрессия бага с устройства: BPE разрывает эмодзи «🙂» (F0 9F 99 82)
+        // между piece'ами; без буферизации ведущий байт давал артефакт «ð».
+        val emoji = "🙂".toByteArray()
+        val native = FakeLlamaNative().apply {
+            tokens = listOf("ok ".bytes(), emoji.copyOfRange(0, 1), emoji.copyOfRange(1, emoji.size))
+        }
+        val provider = loadedProvider(native)
+
+        val collected = provider.complete(LlmRequest(prompt = "?")).toList()
+        assertEquals(listOf("ok ", "🙂"), collected)
+    }
+
+    @Test
+    fun `truncated tail at stream end becomes replacement char`() = runTest {
+        // Генерация оборвалась на середине UTF-8 последовательности:
+        // усечённый хвост — U+FFFD.
+        val native = FakeLlamaNative().apply {
+            tokens = listOf("a".bytes(), byteArrayOf(0xF0.toByte()))
+        }
+        val provider = loadedProvider(native)
+
+        val collected = provider.complete(LlmRequest(prompt = "?")).toList()
+        assertEquals(listOf("a", "\uFFFD"), collected)
     }
 }

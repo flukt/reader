@@ -9,10 +9,11 @@
 // cancel() может приходить из любого потока (атомарный флаг + abort-callback),
 // но только до nativeFreeSession — после освобождения хэндл невалиден.
 //
-// Кодировки: вход/выход текста конвертируются UTF-8 <-> UTF-16 вручную,
-// потому что JNI String — это modified UTF-8 (CESU-8), а llama.cpp оперирует
-// обычным UTF-8; наивный NewStringUTF/GetStringUTFChars ломает эмодзи
-// (суппланарные символы).
+// Кодировки: входной текст конвертируется UTF-16 -> UTF-8 вручную
+// (jstring_to_utf8), потому что JNI String — это modified UTF-8 (CESU-8),
+// а llama.cpp оперирует обычным UTF-8. Выходные piece'и токенов отдаются
+// сырыми байтами: декодер UTF-8 с буферизацией — на стороне Kotlin
+// (Utf8PieceDecoder), т.к. BPE разрывает последовательности между токенами.
 
 #include <jni.h>
 
@@ -73,47 +74,11 @@ Session* get_session(JNIEnv* env, jlong handle) {
 }
 
 // ---------------------------------------------------------------------------
-// Конвертация кодировок.
+// Конвертация кодировок (вход: текст пользователя -> UTF-8 для llama.cpp).
+// Выход (piece'и токенов) отдаётся в Kotlin сырыми байтами: BPE-токены могут
+// разрывать UTF-8 последовательности между границами, поэтому декодирование с
+// буферизацией неполного хвоста живёт на стороне Kotlin (Utf8PieceDecoder).
 // ---------------------------------------------------------------------------
-
-// UTF-8 (llama.cpp) -> jstring (UTF-16 в Java). Супланарные символы (эмодзи)
-// кодируются суррогатной парой; невалидные байты проходят как есть (graceful).
-jstring utf8_to_jstring(JNIEnv* env, const char* data, size_t size) {
-    std::vector<jchar> utf16;
-    utf16.reserve(size); // верхняя оценка: 1 jchar на байт BMP-символа
-    size_t i = 0;
-    while (i < size) {
-        const unsigned char c = static_cast<unsigned char>(data[i]);
-        uint32_t cp;
-        if (c < 0x80) {
-            cp = c;
-            i += 1;
-        } else if ((c & 0xE0) == 0xC0 && i + 1 < size) {
-            cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(data[i + 1]) & 0x3Fu);
-            i += 2;
-        } else if ((c & 0xF0) == 0xE0 && i + 2 < size) {
-            cp = ((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(data[i + 1]) & 0x3Fu) << 6) |
-                 (static_cast<unsigned char>(data[i + 2]) & 0x3Fu);
-            i += 3;
-        } else if ((c & 0xF8) == 0xF0 && i + 3 < size) {
-            cp = ((c & 0x07u) << 18) | ((static_cast<unsigned char>(data[i + 1]) & 0x3Fu) << 12) |
-                 ((static_cast<unsigned char>(data[i + 2]) & 0x3Fu) << 6) |
-                 (static_cast<unsigned char>(data[i + 3]) & 0x3Fu);
-            i += 4;
-        } else {
-            cp = c; // невалидный префикс — пропускаем байт как есть
-            i += 1;
-        }
-        if (cp < 0x10000) {
-            utf16.push_back(static_cast<jchar>(cp));
-        } else {
-            cp -= 0x10000;
-            utf16.push_back(static_cast<jchar>(0xD800 + (cp >> 10)));
-            utf16.push_back(static_cast<jchar>(0xDC00 + (cp & 0x3FF)));
-        }
-    }
-    return env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
-}
 
 // jstring (UTF-16) -> UTF-8 (llama.cpp). Осиротевшие суррогаты пропускаются.
 std::string jstring_to_utf8(JNIEnv* env, jstring text) {
@@ -343,7 +308,7 @@ Java_dev_reader_ai_llama_JniLlamaNative_nativePrompt(JNIEnv* env, jobject, jlong
     s->prompt_done = true;
 }
 
-JNIEXPORT jstring JNICALL
+JNIEXPORT jbyteArray JNICALL
 Java_dev_reader_ai_llama_JniLlamaNative_nativeGenerateNext(JNIEnv* env, jobject, jlong session_handle) {
     Session* s = get_session(env, session_handle);
     if (s == nullptr) {
@@ -377,8 +342,16 @@ Java_dev_reader_ai_llama_JniLlamaNative_nativeGenerateNext(JNIEnv* env, jobject,
     s->pos += 1;
     s->generated += 1;
 
-    // Пустой piece (подавленные special-токены) — вернём пустую строку без ошибок.
-    return utf8_to_jstring(env, piece.data(), piece.size());
+    // Пустой piece (подавленные special-токены) — вернём пустой массив без ошибок.
+    // Декодирование UTF-8 (включая буферизацию разорванных BPE-последовательностей)
+    // выполняет Utf8PieceDecoder на стороне Kotlin.
+    const auto size = static_cast<jsize>(piece.size());
+    jbyteArray result = env->NewByteArray(size);
+    if (result == nullptr) {
+        return nullptr; // OutOfMemory: исключение уже выставлено JVM
+    }
+    env->SetByteArrayRegion(result, 0, size, reinterpret_cast<const jbyte*>(piece.data()));
+    return result;
 }
 
 JNIEXPORT void JNICALL
