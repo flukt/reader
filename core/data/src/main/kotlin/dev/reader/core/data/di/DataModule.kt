@@ -13,7 +13,9 @@ import dagger.hilt.components.SingletonComponent
 import dev.reader.core.data.db.BookDao
 import dev.reader.core.data.db.ReaderDatabase
 import dev.reader.core.data.settings.DataStorePreferences
+import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
+import okhttp3.OkHttpClient
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -31,4 +33,17 @@ object DataModule {
     @Singleton
     fun preferencesDataStore(@ApplicationContext context: Context): DataStore<Preferences> =
         PreferenceDataStoreFactory.create { DataStorePreferences.file(context) }
+
+    /**
+     * Клиент загрузок каталогов. Общий callTimeout не ставим: CDN медленные, а таймаут
+     * должен быть на чтение (socket read), а не на весь вызов. User-Agent проставляется
+     * в BookDownloader по запросу.
+     */
+    @Provides
+    @Singleton
+    fun okHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .build()
 }
