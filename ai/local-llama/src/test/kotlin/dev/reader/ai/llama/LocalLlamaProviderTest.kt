@@ -52,7 +52,7 @@ class LocalLlamaProviderTest {
     }
 
     @Test
-    fun `complete before load fails`() {
+    fun `complete before load fails`() = runTest {
         val provider = LocalLlamaProvider(modelPath = "/data/models/model.gguf", nativeLoader = {})
         try {
             provider.complete(LlmRequest("тест")).collect {}

@@ -1,6 +1,7 @@
 package dev.reader.ai.api
 
 import dev.reader.core.domain.model.ReaderSettings
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
