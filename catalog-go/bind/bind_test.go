@@ -8,31 +8,29 @@ import (
 	"testing"
 )
 
+// Фикстуры повторяют живую разметку flibusta.site (см. internal/flibusta/testdata/):
+// поиск — /booksearch?ask=..., список книг — <ul><li> со ссылками /b/<ID>;
+// страница книги — <span style=size> и ссылки /b/<ID>/<format>.
 const flibustaSearchFixture = `
 <html><body>
-<table class="b_flibusta">
-<tr>
-  <td>1</td>
-  <td><a href="/author/pushkin">Пушкин А.С.</a></td>
-  <td><a href="/get/mirror/abc123?fb2=1">Капитанская дочка</a></td>
-  <td>1836</td>
-  <td><a href="/get/mirror/abc123?fb2=1">fb2</a></td>
-  <td>512 kB</td>
-</tr>
-</table>
+<h3> Найденные книги (1 - 2 из 2):</h3>
+<ul>
+<li><a href="/b/123">«Капитанская дочка»</a> - <a href="/a/456">Пушкин А.С.</a></li>
+<li><a href="/b/789">«Война и мир»</a> - <a href="/a/101">Толстой Л.Н.</a></li>
+</ul>
 </body></html>`
 
 const flibustaBookFixture = `
 <html><body>
-<a href="/get/mirror/abc123?fb2=1">скачать fb2</a>
+<div>«Капитанская дочка» <span style=size>512K, 256 с.</span> <a href="/b/123/read">(читать)</a> скачать: <a href="/b/123/fb2">(fb2)</a> - <a href="/b/123/epub">(epub)</a></div>
 </body></html>`
 
 func newTestServer() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case strings.HasPrefix(r.URL.Path, "/fsearch/"):
+		case r.URL.Path == "/booksearch":
 			_, _ = w.Write([]byte(flibustaSearchFixture))
-		case strings.HasPrefix(r.URL.Path, "/get/"):
+		case strings.HasPrefix(r.URL.Path, "/b/"):
 			_, _ = w.Write([]byte(flibustaBookFixture))
 		default:
 			w.WriteHeader(http.StatusNotFound)
@@ -91,13 +89,17 @@ func TestSearchEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &results); err != nil {
 		t.Fatalf("invalid JSON: %v (out=%s)", err, out)
 	}
-	if len(results) != 1 {
-		t.Fatalf("expected 1 result, got %d", len(results))
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(results))
 	}
 	got := results[0]
-	if got.Source != "flibusta" || got.Title != "Капитанская дочка" ||
-		got.Author != "Пушкин А.С." || got.Format != "fb2" || got.Size != 512*1024 {
+	// Формат и размер в выдаче поиска flibusta не показываются — уточняются на странице книги.
+	if got.Source != "flibusta" || got.ID != "/b/123" || got.Title != "«Капитанская дочка»" ||
+		got.Author != "Пушкин А.С." || got.Format != "" || got.Size != 0 {
 		t.Errorf("unexpected result: %+v", got)
+	}
+	if results[1].ID != "/b/789" || results[1].Title != "«Война и мир»" {
+		t.Errorf("unexpected second result: %+v", results[1])
 	}
 }
 
@@ -110,7 +112,7 @@ func TestDownloadLinksEndToEnd(t *testing.T) {
 	}
 	defer func() { _ = Configure("flibusta", "") }()
 
-	out, err := DownloadLinks("flibusta", "/get/mirror/abc123?fb2=1")
+	out, err := DownloadLinks("flibusta", "/b/123")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -122,11 +124,15 @@ func TestDownloadLinksEndToEnd(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &links); err != nil {
 		t.Fatalf("invalid JSON: %v (out=%s)", err, out)
 	}
-	if len(links) != 1 {
-		t.Fatalf("expected 1 link, got %d", len(links))
+	// /b/123/read пропускается; остаются fb2 и epub.
+	if len(links) != 2 {
+		t.Fatalf("expected 2 links, got %d: %+v", len(links), links)
 	}
-	if !strings.HasPrefix(links[0].URL, srv.URL) || links[0].Format != "fb2" {
+	if !strings.HasPrefix(links[0].URL, srv.URL) || links[0].Format != "fb2" || links[0].Size != 512*1024 {
 		t.Errorf("unexpected link: %+v", links[0])
+	}
+	if links[1].Format != "epub" {
+		t.Errorf("unexpected second link: %+v", links[1])
 	}
 }
 
@@ -153,7 +159,7 @@ func TestConfigureResetToDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sources: %v", err)
 	}
-	if !strings.Contains(out, "https://libgen.ad") {
+	if !strings.Contains(out, "https://libgen.gl") {
 		t.Errorf("expected default libgen URL after reset, got: %s", out)
 	}
 }

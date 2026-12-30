@@ -1,83 +1,119 @@
 package libgen
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
-const searchFixture = `
-<html><body>
-<table>
-<tr>
-  <td>1</td>
-  <td><a href="/bookdown.php?md5=abc123def456&id=789">Нейромант</a></td>
-  <td>Гибсон У., 1984</td>
-  <td><a href="/bookdown.php?md5=abc123def456&id=789&file=f1">fb2</a></td>
-</tr>
-<tr>
-  <td>2</td>
-  <td><a href="/bookdown.php?md5=fff000&id=790">Пикник на обочине</a></td>
-  <td>Стругацкие, 1972</td>
-  <td><a href="/bookdown.php?md5=fff000&id=790&file=f1">epub</a></td>
-</tr>
-</table>
-</body></html>`
+// Фикстуры — обрезанные фрагменты реальных страниц (см. комментарии внутри файлов):
+// testdata/search.html — https://libgen.gl/index.php?req=dostoevsky,
+// testdata/ads.html — https://libgen.gl/ads.php?md5=ef293789f652a446e19fbf2b7393f977.
 
-const downloadFixture = `
-<html><body>
-<a href="/get.php?md5=abc123def456&hash=x">скачать fb2 (512 КБ)</a>
-</body></html>`
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	return data
+}
 
-func TestParseSearchResults(t *testing.T) {
-	books, err := ParseSearchResults([]byte(searchFixture))
+func TestParseSearchResultsRealFixture(t *testing.T) {
+	books, err := ParseSearchResults(readFixture(t, "search.html"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(books) != 2 {
-		t.Fatalf("expected 2 books, got %d", len(books))
+	if len(books) != 3 {
+		t.Fatalf("expected 3 books (заголовочная строка пропущена), got %d", len(books))
 	}
 
-	first := books[0]
-	if first.ID != "abc123def456" {
-		t.Errorf("id = %q, want abc123def456", first.ID)
+	tests := []struct {
+		id, title, author, format string
+		size                      int64
+	}{
+		{
+			id:     "ef293789f652a446e19fbf2b7393f977",
+			title:  "Die Werke von Fyodor Dostoevsky",
+			author: "Dostoevsky, Fyodor Mikhailovich",
+			format: "epub", size: 7 * 1024 * 1024,
+		},
+		{
+			id:     "26edb82abc44ae7bfe3027863c4cb49c",
+			title:  "Complete Works of Fyodor Dostoevsky from MobileReference",
+			author: "Dostoevsky, Fyodor ; MobileReference,",
+			format: "epub", size: 3 * 1024 * 1024,
+		},
+		{
+			// В href зеркала есть хвост &downloadname=... — MD5 должен быть очищен.
+			id:     "70ffe2a9526317602eaf581b1f256da8",
+			title:  "1975-apr vol. 34 iss. 2",
+			author: "Ellen Chances and Fedor Dostoevsky",
+			format: "pdf", size: 2 * 1024 * 1024,
+		},
 	}
-	if first.Title != "Нейромант" {
-		t.Errorf("title = %q", first.Title)
-	}
-	if first.Author != "Гибсон У., 1984" {
-		t.Errorf("author = %q, want %q", first.Author, "Гибсон У., 1984")
-	}
-	if first.Format != "fb2" {
-		t.Errorf("format = %q, want fb2", first.Format)
-	}
-
-	if books[1].Format != "epub" {
-		t.Errorf("second format = %q, want epub", books[1].Format)
+	for i, w := range tests {
+		b := books[i]
+		if b.ID != w.id || b.Title != w.title || b.Author != w.author ||
+			b.Format != w.format || b.Size != w.size {
+			t.Errorf("book[%d] = %+v, want id=%q title=%q author=%q format=%q size=%d",
+				i, b, w.id, w.title, w.author, w.format, w.size)
+		}
 	}
 }
 
-func TestParseSearchResultsSkipsRowsWithoutBookLink(t *testing.T) {
-	fixture := `<html><body><table><tr><td>заголовок</td></tr></table></body></html>`
+func TestParseSearchResultsSkipsNonBookRows(t *testing.T) {
+	fixture := `<html><body>
+<table id="tablelibgen">
+<thead><tr><th>ID</th><th>Title</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>строка без ссылок edition.php и ads.php</td></tr>
+<tr><td>2</td><td><a href="edition.php?id=1">Только заголовок</a></td></tr>
+</tbody>
+</table>
+</body></html>`
 	books, err := ParseSearchResults([]byte(fixture))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(books) != 0 {
-		t.Fatalf("expected 0 books, got %d", len(books))
+		t.Fatalf("expected 0 books, got %d: %+v", len(books), books)
 	}
 }
 
-func TestParseDownloadLinks(t *testing.T) {
-	links, err := ParseDownloadLinks([]byte(downloadFixture), "https://libgen.ad")
+func TestParseDownloadLinksRealFixture(t *testing.T) {
+	links, err := ParseDownloadLinks(readFixture(t, "ads.html"), "https://libgen.gl")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(links) != 1 {
-		t.Fatalf("expected 1 link, got %d", len(links))
+		t.Fatalf("expected 1 link, got %d: %+v", len(links), links)
 	}
-	want := "https://libgen.ad/get.php?md5=abc123def456&hash=x"
+	want := "https://libgen.gl/get.php?md5=ef293789f652a446e19fbf2b7393f977&key=GT99M70O6W1EEGEO"
 	if links[0].URL != want {
 		t.Errorf("url = %q, want %q", links[0].URL, want)
 	}
-	if links[0].Format != "fb2" {
-		t.Errorf("format = %q, want fb2", links[0].Format)
+	// На странице ads.php формат файла не указывается.
+	if links[0].Format != "" {
+		t.Errorf("format = %q, want empty", links[0].Format)
+	}
+}
+
+func TestParseSize(t *testing.T) {
+	tests := []struct {
+		in   string
+		want int64
+	}{
+		{"7 MB", 7 * 1024 * 1024},
+		{"814 kB", 814 * 1024},
+		{"3435K", 3435 * 1024},
+		{"1.5 GB", int64(1.5 * 1024 * 1024 * 1024)},
+		{"", 0},
+		{"неизвестно", 0},
+	}
+	for _, tt := range tests {
+		if got := parseSize(tt.in); got != tt.want {
+			t.Errorf("parseSize(%q) = %d, want %d", tt.in, got, tt.want)
+		}
 	}
 }
 
@@ -86,7 +122,8 @@ func TestAdapterMetadata(t *testing.T) {
 	if a.ID() != "libgen" {
 		t.Errorf("ID = %q", a.ID())
 	}
-	if a.DefaultBaseURL() != "https://libgen.ad" {
-		t.Errorf("DefaultBaseURL = %q", a.DefaultBaseURL())
+	// libgen.ad требует логин для поиска; базовый URL — libgen.gl (проверен на живом сайте).
+	if a.DefaultBaseURL() != "https://libgen.gl" {
+		t.Errorf("DefaultBaseURL = %q, want https://libgen.gl", a.DefaultBaseURL())
 	}
 }

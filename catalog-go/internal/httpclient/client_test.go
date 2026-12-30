@@ -2,12 +2,14 @@ package httpclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestGetBodyRetriesOn500(t *testing.T) {
@@ -70,6 +72,55 @@ func TestGetBody4xxNoRetry(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "404") {
 		t.Errorf("error = %q, want it to mention status 404", err.Error())
+	}
+	var re *ResponseError
+	if !errors.As(err, &re) {
+		t.Fatalf("error type = %T, want *ResponseError", err)
+	}
+	if re.StatusCode != http.StatusNotFound {
+		t.Errorf("StatusCode = %d, want 404", re.StatusCode)
+	}
+}
+
+func TestGetBody517NoRetryWithSnippet(t *testing.T) {
+	var attempts int32
+	challenge := []byte(`<html><script>var dwid = "abc123"; /* DiamWall challenge */</script></html>`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(&attempts, 1)
+		w.WriteHeader(517)
+		_, _ = w.Write(challenge)
+	}))
+	defer srv.Close()
+
+	c := New("", time.Second, 0)
+	_, err := c.GetBody(context.Background(), srv.URL)
+	if err == nil {
+		t.Fatal("expected error for 517 WAF challenge")
+	}
+	if attempts != 1 {
+		t.Errorf("attempts = %d, want 1 (no retry on WAF challenge)", attempts)
+	}
+	var re *ResponseError
+	if !errors.As(err, &re) {
+		t.Fatalf("error type = %T, want *ResponseError", err)
+	}
+	if re.StatusCode != 517 {
+		t.Errorf("StatusCode = %d, want 517", re.StatusCode)
+	}
+	if !strings.Contains(re.BodySnippet, "dwid") {
+		t.Errorf("BodySnippet = %q, want it to contain challenge marker", re.BodySnippet)
+	}
+}
+
+func TestSnippetTrimsInvalidUTF8(t *testing.T) {
+	// 255 байт 'x' + начало двухбайтовой rune «я» (D1 FF): срез в 256 байт рвёт её.
+	body := append([]byte(strings.Repeat("x", 255)), 0xD1, 0xFF, 0xD0, 0xB1)
+	got := snippet(body)
+	if !utf8.ValidString(got) {
+		t.Errorf("snippet = %q, want valid UTF-8", got)
+	}
+	if want := strings.Repeat("x", 255); got != want {
+		t.Errorf("snippet length = %d, want %d (%q)", len(got), len(want), got)
 	}
 }
 

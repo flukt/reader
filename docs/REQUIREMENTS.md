@@ -15,7 +15,7 @@
 | 8 | Библиотека: поиск | ✅ | `LibraryViewModel.onSearchChange` + доменная фильтрация; тесты |
 | 9 | Библиотека: сортировка по авторам | ✅ | `SortOrder.AUTHOR_ASC/DESC` (+ по названию/дате); тесты `LibrarySortingTest`, `LibraryViewModelTest` |
 | 10 | Добавление книг из внешних источников | 🟡 | SAF-импорт (`ImportBookUseCase`) + тесты; извлечение метаданных из файла — TODO |
-| 11 | Поиск по базам flibusta.site / z-library.sk / libgen.ad | 🟡 | Go-адаптеры + httpclient + bind-тесты на фикстурах; селекторы уточнить по реальным страницам (помечено TODO в коде) |
+| 11 | Поиск по базам flibusta.site / z-library.sk / libgen.gl | ✅ | Go-адаптеры + httpclient + bind-тесты на фикстурах реальных страниц (`catalog-go/internal/*/testdata/`): flibusta/libgen.gl сверены с живым сайтом (30.12.2026), z-library — по Wayback-снапшотам + детект WAF DiamWall (живая проверка отложена) |
 | 12 | Добавить автора/книгу из каталога в библиотеку и скачать | 🟡 | `AddCatalogBookUseCase` + тесты; `DownloadWorker` — заглушка, реальная загрузка с resume — TODO |
 | 13 | Подключаемая читалка на локальной LLM | 🟡 | `LlmProvider`/фабрики, RemoteLlmProvider (SSE) с тестами; LocalLlamaProvider — скелет, llama.cpp JNI — TODO |
 | 14 | Платформа Android | ✅ | minSdk 26 / target 35, Compose |

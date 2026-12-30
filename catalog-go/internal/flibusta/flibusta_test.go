@@ -1,78 +1,56 @@
 package flibusta
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
 
-const searchFixture = `
-<html><body>
-<table class="b_flibusta">
-<tr>
-  <td>1</td>
-  <td><a href="/author/pushkin">Пушкин А.С.</a></td>
-  <td><a href="/get/mirror/abc123?fb2=1">Капитанская дочка</a></td>
-  <td>1836</td>
-  <td><a href="/get/mirror/abc123?fb2=1">fb2</a></td>
-  <td>512 kB</td>
-</tr>
-<tr>
-  <td>2</td>
-  <td><a href="/author/tolstoy">Толстой Л.Н.</a></td>
-  <td><a href="/get/mirror/def456?epub=1">Война и мир</a></td>
-  <td>1869</td>
-  <td><a href="/get/mirror/def456?epub=1">epub</a></td>
-  <td>2.4 MB</td>
-</tr>
-</table>
-</body></html>`
+// Фикстуры — обрезанные фрагменты реальных страниц (см. комментарии внутри файлов):
+// testdata/search.html — https://flibusta.site/booksearch?ask=…, testdata/book.html — /b/890864.
 
-const downloadFixture = `
-<html><body>
-<a href="/get/mirror/abc123?fb2=1">скачать fb2</a>
-<a href="/get/mirror/abc123?epub=1">скачать epub</a>
-</body></html>`
+func readFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatalf("read fixture %s: %v", name, err)
+	}
+	return data
+}
 
-func TestParseSearchResults(t *testing.T) {
-	books, err := ParseSearchResults([]byte(searchFixture))
+func TestParseSearchResultsRealFixture(t *testing.T) {
+	books, err := ParseSearchResults(readFixture(t, "search.html"))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(books) != 2 {
-		t.Fatalf("expected 2 books, got %d", len(books))
+	if len(books) != 5 {
+		t.Fatalf("expected 5 books (li серии и содержимое комментария пропущены), got %d", len(books))
 	}
 
-	first := books[0]
-	if first.Title != "Капитанская дочка" {
-		t.Errorf("title = %q, want %q", first.Title, "Капитанская дочка")
+	want := []struct{ id, title, author string }{
+		{"/b/368728", "«Мастер и Маргарита» в иллюстрациях [только иллюстрации, компиляция]", "Андрей Петрович Карапетян (иллюстратор)"},
+		{"/b/890864", "«Мастер и Маргарита». Роман Михаила Булгакова о времени и о себе [litres]", "Александр Сергеевич Разумов"},
+		{"/b/150709", "«Мастер и Маргарита»: За Христа или против?", "Андрей Вячеславович Кураев"},
+		{"/b/757936", "«Мастер и Маргарита»: За Христа или против? (3-е изд., доп. и перераб.) [litres+]", "Андрей Вячеславович Кураев"},
+		{"/b/80987", "«Мастер и Маргарита»: гимн демонизму? либо Евангелие беззаветной веры", "Внутренний Предиктор СССР"},
 	}
-	if first.Author != "Пушкин А.С." {
-		t.Errorf("author = %q, want %q", first.Author, "Пушкин А.С.")
-	}
-	if first.ID != "/get/mirror/abc123?fb2=1" {
-		t.Errorf("id = %q, want %q", first.ID, "/get/mirror/abc123?fb2=1")
-	}
-	if first.Format != "fb2" {
-		t.Errorf("format = %q, want fb2", first.Format)
-	}
-	if first.Size != 512*1024 {
-		t.Errorf("size = %d, want %d", first.Size, 512*1024)
-	}
-
-	second := books[1]
-	if second.Format != "epub" {
-		t.Errorf("format = %q, want epub", second.Format)
-	}
-	// 2.4 MB считаем в runtime: у нетипизированных констант Go нет усечения при конвертации в int64.
-	twoPointFour := 2.4
-	wantSize := int64(twoPointFour * 1024 * 1024)
-	if second.Size != wantSize {
-		t.Errorf("size = %d, want %d", second.Size, wantSize)
+	for i, w := range want {
+		if books[i].ID != w.id || books[i].Title != w.title || books[i].Author != w.author {
+			t.Errorf("book[%d] = %+v, want id=%q title=%q author=%q", i, books[i], w.id, w.title, w.author)
+		}
+		// Формат и размер в выдаче поиска не показываются.
+		if books[i].Format != "" || books[i].Size != 0 {
+			t.Errorf("book[%d] format/size = %q/%d, want \"\"/0", i, books[i].Format, books[i].Size)
+		}
 	}
 }
 
 func TestParseSearchResultsEmpty(t *testing.T) {
-	books, err := ParseSearchResults([]byte("<html><body><table></table></body></html>"))
+	fixture := `<html><body>
+<ul><li><a href="/sequence/101136">Литература и история</a> (3 книги)</li></ul>
+<h3> Найденные книги (0 из 0):</h3>
+</body></html>`
+	books, err := ParseSearchResults([]byte(fixture))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -81,34 +59,69 @@ func TestParseSearchResultsEmpty(t *testing.T) {
 	}
 }
 
-func TestParseDownloadLinks(t *testing.T) {
-	links, err := ParseDownloadLinks([]byte(downloadFixture), "https://flibusta.site")
+func TestParseDownloadLinksRealFixture(t *testing.T) {
+	links, err := ParseDownloadLinks(readFixture(t, "book.html"), "https://flibusta.site")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(links) != 2 {
-		t.Fatalf("expected 2 links, got %d", len(links))
+	// /b/890864/read пропускается; остаются fb2, epub, mobi.
+	if len(links) != 3 {
+		t.Fatalf("expected 3 links (read пропущен), got %d: %+v", len(links), links)
 	}
-	want := "https://flibusta.site/get/mirror/abc123?fb2=1"
-	if links[0].URL != want {
-		t.Errorf("url = %q, want %q", links[0].URL, want)
+	wantFormats := []string{"fb2", "epub", "mobi"}
+	wantSize := int64(3435 * 1024) // <span style=size>3435K, 403 с.</span>
+	for i, l := range links {
+		if l.Format != wantFormats[i] {
+			t.Errorf("link[%d].Format = %q, want %q", i, l.Format, wantFormats[i])
+		}
+		wantURL := "https://flibusta.site/b/890864/" + wantFormats[i]
+		if l.URL != wantURL {
+			t.Errorf("link[%d].URL = %q, want %q", i, l.URL, wantURL)
+		}
+		if l.Size != wantSize {
+			t.Errorf("link[%d].Size = %d, want %d", i, l.Size, wantSize)
+		}
 	}
-	if links[0].Format != "fb2" {
-		t.Errorf("format = %q, want fb2", links[0].Format)
+}
+
+func TestParseDownloadLinksCompiledBook(t *testing.T) {
+	// Компиляция: вместо ссылок по форматам одна /b/<ID>/download (формат в URL неизвестен).
+	// Фрагмент живой страницы https://flibusta.site/b/368728 (снимок 30.12.2026).
+	fixture := `<html><body>
+<div>«Мастер и Маргарита» в иллюстрациях <span style=size>8536K</span> <a href="/b/368728/download">(скачать docx)</a></div>
+</body></html>`
+	links, err := ParseDownloadLinks([]byte(fixture), "https://flibusta.site")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
-	if links[1].Format != "epub" {
-		t.Errorf("format = %q, want epub", links[1].Format)
+	if len(links) != 1 {
+		t.Fatalf("expected 1 link, got %d: %+v", len(links), links)
+	}
+	if links[0].URL != "https://flibusta.site/b/368728/download" {
+		t.Errorf("url = %q", links[0].URL)
+	}
+	if links[0].Format != "" {
+		t.Errorf("format = %q, want empty (неизвестен из URL)", links[0].Format)
+	}
+	if want := int64(8536 * 1024); links[0].Size != want {
+		t.Errorf("size = %d, want %d", links[0].Size, want)
 	}
 }
 
 func TestParseSize(t *testing.T) {
 	twoPointFour := 2.4
+	twoPointNine := 2.90
 	tests := []struct {
 		in   string
 		want int64
 	}{
 		{"512 kB", 512 * 1024},
 		{"2.4 MB", int64(twoPointFour * 1024 * 1024)},
+		{"3435K", 3435 * 1024},                         // flibusta: одиночная «K» — килобайты
+		{"3435K, 403 с.", 3435 * 1024},                 // размер издания + число страниц
+		{"7 MB", 7 * 1024 * 1024},                      // libgen-формат
+		{"2,90 MB", int64(twoPointNine * 1024 * 1024)}, // запятая как десятичный разделитель
+		{"1024", 1024},                                 // без единицы — байты
 		{"", 0},
 		{"неизвестно", 0},
 	}
@@ -119,12 +132,30 @@ func TestParseSize(t *testing.T) {
 	}
 }
 
+func TestBookPathFromID(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"/b/890864", "/b/890864"},
+		{"890864", "/b/890864"},
+		{"/b/890864?x=1", "/b/890864"},
+		{"", ""},
+		{"abc", "/abc"}, // неизвестный формат — как есть
+	}
+	for _, tt := range tests {
+		if got := bookPathFromID(tt.in); got != tt.want {
+			t.Errorf("bookPathFromID(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
 func TestAdapterMetadata(t *testing.T) {
 	a := New()
 	if a.ID() != "flibusta" {
 		t.Errorf("ID = %q", a.ID())
 	}
-	if !strings.HasPrefix(a.DefaultBaseURL(), "https://") {
+	if a.DefaultBaseURL() != "https://flibusta.site" {
 		t.Errorf("DefaultBaseURL = %q", a.DefaultBaseURL())
+	}
+	if !strings.HasPrefix(a.DisplayName(), "F") {
+		t.Errorf("DisplayName = %q", a.DisplayName())
 	}
 }

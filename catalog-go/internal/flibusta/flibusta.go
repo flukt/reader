@@ -1,9 +1,16 @@
 // Package flibusta — адаптер поиска по Flibusta (https://flibusta.site).
 //
-// ВНИМАНИЕ: разметка страницы поиска может отличаться в зависимости от зеркала.
-// Парсер ниже ориентирован на типовую табличную выдачу со ссылками вида /get/...;
-// фактические селекторы будут уточнены фикстурами с реальных страниц на этапе
-// реализации (см. flibusta_test.go — тесты завязаны на текущую ожидаемую разметку).
+// Разметка проверена по живому сайту (снимки в testdata/, 30.12.2026):
+//
+//   - Поиск: GET /booksearch?ask=<query>. Выдача — секция <h3> «Найденные книги»
+//     со списком <ul><li>; каждая книга:
+//     <li><a href="/b/ID">заголовок (возможны span-подсветки)</a> - <a href="/a/AID">автор</a></li>.
+//     В секциях серий (<a href="/sequence/...">) и писателей (<a href="/a/...">) ссылок /b/ нет,
+//     поэтому фильтр по href вида /b/<число> достаточно. Формат и размер в выдаче не показываются.
+//   - Страница книги /b/<ID>: блок издания содержит <span style=size>3435K, 403 с.</span>
+//     (атрибут style со значением "size") и ссылки /b/<ID>/read (online-чтение, пропускаем),
+//     /b/<ID>/fb2, /b/<ID>/epub, /b/<ID>/mobi и т.п. — формат в последнем сегменте пути;
+//     для компиляций вместо форматов одна ссылка /b/<ID>/download (формат неизвестен).
 package flibusta
 
 import (
@@ -11,6 +18,8 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,16 +38,18 @@ func New() *Adapter {
 	return &Adapter{client: httpclient.New(httpclient.DefaultUserAgent, 30*time.Second, 700*time.Millisecond)}
 }
 
-func (a *Adapter) ID() string             { return "flibusta" }
-func (a *Adapter) DisplayName() string    { return "Flibusta" }
-func (a *Adapter) DefaultBaseURL() string { return "https://flibusta.site" }
+func (a *Adapter) ID() string          { return "flibusta" }
+func (a *Adapter) DisplayName() string { return "Flibusta" }
+func (a *Adapter) DefaultBaseURL() string {
+	return "https://flibusta.site"
+}
 
 // Search выполняет поиск по запросу query.
 func (a *Adapter) Search(ctx context.Context, baseURL, query string) ([]model.Book, error) {
 	if strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("flibusta: empty query")
 	}
-	endpoint := fmt.Sprintf("%s/fsearch/%s", strings.TrimRight(baseURL, "/"), url.PathEscape(query))
+	endpoint := fmt.Sprintf("%s/booksearch?ask=%s", strings.TrimRight(baseURL, "/"), url.QueryEscape(query))
 	body, err := a.client.GetBody(ctx, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("flibusta search: %w", err)
@@ -46,12 +57,14 @@ func (a *Adapter) Search(ctx context.Context, baseURL, query string) ([]model.Bo
 	return ParseSearchResults(body)
 }
 
-// DownloadLinks возвращает ссылки скачивания для книги с идентификатором id.
+// DownloadLinks возвращает ссылки скачивания для книги с идентификатором id
+// (путь вида /b/<ID> из результатов поиска или просто <ID>).
 func (a *Adapter) DownloadLinks(ctx context.Context, baseURL, id string) ([]model.DownloadLink, error) {
-	if strings.TrimSpace(id) == "" {
+	bookPath := bookPathFromID(id)
+	if bookPath == "" {
 		return nil, fmt.Errorf("flibusta: empty book id")
 	}
-	endpoint := strings.TrimRight(baseURL, "/") + id
+	endpoint := strings.TrimRight(baseURL, "/") + bookPath
 	body, err := a.client.GetBody(ctx, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("flibusta download links: %w", err)
@@ -59,7 +72,7 @@ func (a *Adapter) DownloadLinks(ctx context.Context, baseURL, id string) ([]mode
 	return ParseDownloadLinks(body, baseURL)
 }
 
-// ParseSearchResults извлекает книги из HTML выдачи поиска.
+// ParseSearchResults извлекает книги из HTML выдачи поиска /booksearch?ask=...
 func ParseSearchResults(body []byte) ([]model.Book, error) {
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
@@ -68,8 +81,8 @@ func ParseSearchResults(body []byte) ([]model.Book, error) {
 	var books []model.Book
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.DataAtom == atom.Tr {
-			if b, ok := parseRow(n); ok {
+		if n.Type == html.ElementNode && n.DataAtom == atom.Li {
+			if b, ok := parseBookItem(n); ok {
 				books = append(books, b)
 			}
 		}
@@ -81,72 +94,89 @@ func ParseSearchResults(body []byte) ([]model.Book, error) {
 	return books, nil
 }
 
-// parseRow разбирает одну строку таблицы выдачи. Ожидаемая структура:
-// <tr><td>…</td><td><a href="/author/...">Автор</a></td>
-//     <td><a href="/get/mirror/ID?fb2=1">Название</a></td>…<td>512 kB</td></tr>
-func parseRow(tr *html.Node) (model.Book, bool) {
-	var bookLink *html.Node
+// parseBookItem разбирает один <li> выдачи. Ожидаемая структура:
+//
+//	<li><a href="/b/ID">«<span …>Название</span>»</a> - <a href="/a/AID">Автор</a></li>
+//
+// Заголовок может содержать span-подсветки совпадений — nodeText склеивает их корректно.
+// Ссылки /b/ встречаются только в секции книг, поэтому фильтр по href достаточен.
+func parseBookItem(li *html.Node) (model.Book, bool) {
+	var titleLink *html.Node
 	var author string
-	var sizeText string
 
-	for el := tr.FirstChild; el != nil; el = el.NextSibling {
-		if el.Type != html.ElementNode || el.DataAtom != atom.Td {
-			continue
-		}
-		text := strings.TrimSpace(nodeText(el))
-		if text != "" && sizeText == "" && looksLikeSize(text) {
-			sizeText = text
-		}
-		for a := el.FirstChild; a != nil; a = a.NextSibling {
-			if a.Type != html.ElementNode || a.DataAtom != atom.A {
-				continue
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.DataAtom == atom.A {
+			href := attr(n, "href")
+			if titleLink == nil && bookPathFromHref(href) != "" {
+				titleLink = n
+			} else if author == "" && strings.HasPrefix(href, "/a/") {
+				author = strings.TrimSpace(nodeText(n))
 			}
-			href := attr(a, "href")
-			switch {
-			case strings.HasPrefix(href, "/get/"):
-				if bookLink == nil {
-					bookLink = a
-				}
-			case strings.HasPrefix(href, "/author/") && author == "":
-				author = strings.TrimSpace(nodeText(a))
-			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
 		}
 	}
-	if bookLink == nil {
+	walk(li)
+
+	if titleLink == nil {
 		return model.Book{}, false
 	}
-
-	href := attr(bookLink, "href")
-	title := strings.TrimSpace(nodeText(bookLink))
+	title := strings.TrimSpace(nodeText(titleLink))
 	if title == "" {
 		return model.Book{}, false
 	}
 	return model.Book{
-		ID:     href,
+		ID:     bookPathFromHref(attr(titleLink, "href")),
 		Title:  title,
 		Author: author,
-		Format: formatFromHref(href),
-		Size:   parseSize(sizeText),
+		// Формат и размер в выдаче поиска не показываются — уточняются на странице книги.
 	}, true
 }
 
-// ParseDownloadLinks извлекает прямые ссылки на файлы со страницы книги.
+// ParseDownloadLinks извлекает ссылки скачивания со страницы книги /b/<ID>.
+// Формат берётся из последнего сегмента пути (/b/890864/fb2 -> fb2); ссылка /read пропускается.
+// Размер издания (<span style=size>3435K, 403 с.</span>) проставляется всем ссылкам:
+// на странице книги один блок издания, отдельных размеров по форматам нет.
 func ParseDownloadLinks(body []byte, baseURL string) ([]model.DownloadLink, error) {
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("flibusta: parse html: %w", err)
 	}
+
+	// Размер издания: первый <span> с атрибутом style="size" (в разметке — <span style=size>).
+	size := int64(0)
+	var walkSize func(n *html.Node)
+	walkSize = func(n *html.Node) {
+		if size != 0 {
+			return
+		}
+		if n.Type == html.ElementNode && n.DataAtom == atom.Span && attr(n, "style") == "size" {
+			size = parseSize(nodeText(n))
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walkSize(c)
+		}
+	}
+	walkSize(doc)
+
 	var links []model.DownloadLink
+	seen := map[string]bool{}
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode && n.DataAtom == atom.A {
 			href := attr(n, "href")
-			if strings.HasPrefix(href, "/get/") || strings.Contains(href, "/download/") {
+			if format, ok := downloadFormatFromHref(href); ok {
+				abs := href
 				if strings.HasPrefix(href, "/") {
-					href = strings.TrimRight(baseURL, "/") + href
+					abs = strings.TrimRight(baseURL, "/") + href
 				}
-				label := strings.ToLower(strings.TrimSpace(nodeText(n)))
-				links = append(links, model.DownloadLink{URL: href, Format: formatFromLabel(label)})
+				if !seen[abs] {
+					seen[abs] = true
+					links = append(links, model.DownloadLink{URL: abs, Format: format, Size: size})
+				}
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -155,6 +185,80 @@ func ParseDownloadLinks(body []byte, baseURL string) ([]model.DownloadLink, erro
 	}
 	walk(doc)
 	return links, nil
+}
+
+// downloadFormatFromHref возвращает формат файла из ссылки /b/<ID>/<format>.
+// Ссылка /b/<ID>/read (online-чтение) не подходит; для /b/<ID>/download (архив
+// всего издания — компиляции, формат в URL неизвестен) ссылка возвращается
+// с пустым форматом.
+func downloadFormatFromHref(href string) (string, bool) {
+	if !strings.HasPrefix(href, "/b/") {
+		return "", false
+	}
+	rest := href[len("/b/"):]
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) != 2 || !isDigits(parts[0]) {
+		return "", false
+	}
+	format := strings.ToLower(parts[1])
+	switch format {
+	case "read":
+		return "", false // online-чтение — не скачивание
+	case "download":
+		return "", true // архив издания (компиляции): формат неизвестен из URL
+	}
+	return format, true
+}
+
+// bookPathFromHref возвращает нормализованный путь книги /b/<ID> из href ссылки,
+// если тот ведёт на книгу (/b/<число>, без вложенных сегментов), иначе "".
+func bookPathFromHref(href string) string {
+	if !strings.HasPrefix(href, "/b/") {
+		return ""
+	}
+	rest := href[len("/b/"):]
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if !isDigits(rest) {
+		return ""
+	}
+	return "/b/" + rest
+}
+
+// bookPathFromID нормализует идентификатор книги к пути /b/<ID>:
+// принимает как «/b/890864», так и «890864».
+func bookPathFromID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if p := bookPathFromHref(id); p != "" {
+		return p
+	}
+	if isDigits(id) {
+		return "/b/" + id
+	}
+	// Неизвестный формат — используем как есть (на случай изменений разметки).
+	if !strings.HasPrefix(id, "/") {
+		return "/" + id
+	}
+	return id
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func attr(n *html.Node, key string) string {
@@ -181,58 +285,29 @@ func nodeText(n *html.Node) string {
 	return sb.String()
 }
 
-func formatFromHref(href string) string {
-	lower := strings.ToLower(href)
-	switch {
-	case strings.Contains(lower, "fb2="):
-		return "fb2"
-	case strings.Contains(lower, "epub="):
-		return "epub"
-	case strings.Contains(lower, ".pdf"):
-		return "pdf"
-	case strings.Contains(lower, ".djvu"):
-		return "djvu"
-	default:
-		return ""
-	}
-}
+// sizeRe — число с необязательным суффиксом единицы измерения в начале строки:
+// «3435K», «512 kB», «2.4 MB», «7 МБ» и т.п.
+var sizeRe = regexp.MustCompile(`^([0-9]+(?:[.,][0-9]+)?)\s*(кб|kb|k|мб|mb|m|гб|gb|g|байт)?`)
 
-func formatFromLabel(label string) string {
-	switch {
-	case strings.Contains(label, "fb2"):
-		return "fb2"
-	case strings.Contains(label, "epub"):
-		return "epub"
-	case strings.Contains(label, "pdf"):
-		return "pdf"
-	case strings.Contains(label, "djvu"):
-		return "djvu"
-	default:
-		return ""
-	}
-}
-
-func looksLikeSize(s string) bool {
-	lower := strings.ToLower(s)
-	return strings.Contains(lower, "kb") || strings.Contains(lower, "mb") || strings.Contains(lower, "байт")
-}
-
-// parseSize парсит «512 kB», «1.5 MB» и т.п. в байты; 0 если не распознано.
+// parseSize парсит «512 kB», «2.4 MB», «3435K» и т.п. в байты; 0 если не распознано.
+// Число без единицы измерения считается в байтах (старое поведение).
 func parseSize(s string) int64 {
-	lower := strings.ToLower(strings.ReplaceAll(s, "\u00a0", " "))
-	if lower == "" {
+	m := sizeRe.FindStringSubmatch(strings.ToLower(strings.ReplaceAll(s, "\u00a0", " ")))
+	if m == nil {
+		return 0
+	}
+	num, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", "."), 64)
+	if err != nil {
 		return 0
 	}
 	mult := int64(1)
-	switch {
-	case strings.Contains(lower, "mb"):
-		mult = 1024 * 1024
-	case strings.Contains(lower, "kb"):
+	switch m[2] {
+	case "кб", "kb", "k":
 		mult = 1024
-	}
-	var num float64
-	if _, err := fmt.Sscanf(strings.TrimSpace(lower), "%f", &num); err != nil {
-		return 0
+	case "мб", "mb", "m":
+		mult = 1024 * 1024
+	case "гб", "gb", "g":
+		mult = 1024 * 1024 * 1024
 	}
 	return int64(num * float64(mult))
 }

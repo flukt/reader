@@ -1,8 +1,18 @@
-// Package libgen — адаптер поиска по Library Genesis (https://libgen.ad).
+// Package libgen — адаптер поиска по Library Genesis (https://libgen.gl).
 //
-// ВНИМАНИЕ: сеть LibGen работает через множество зеркал с разной разметкой;
-// парсер ориентирован на табличную выдачу со ссылками вида /bookdown.php?...
-// Селекторы будут уточнены фикстурами с реальных страниц на этапе реализации.
+// Разметка проверена по живому сайту libgen.gl (снимки в testdata/, 30.12.2026):
+//
+//   - Поиск: GET /index.php?req=<query>. Выдача — таблица id="tablelibgen",
+//     9 колонок на строку: ID/Title/Series | Author(s) | Publisher | Year | Language |
+//     Pages | Size | Ext. | Mirrors. Заголовок — первый <a href="edition.php?id=..."> в td0
+//     (бейджи в td0 тоже содержат <a>, поэтому фильтр по префиксу href обязателен);
+//     автор — td1; размер — td6 (<a href="/file.php?id=...">7 MB</a>); формат — td7;
+//     MD5 книги — из <a href="/ads.php?md5=<MD5>"> в колонке Mirrors (возможен хвост
+//     вида &downloadname=...). Зеркало libgen.ad требует логин для поиска, поэтому
+//     базовый URL — libgen.gl.
+//   - Скачивание: GET /ads.php?md5=<MD5> — страница не содержит формат файла;
+//     ссылка скачивания <a href="get.php?md5=<MD5>&key=<SESSION_KEY>"> (307 -> CDN).
+//     Реальная загрузка по get.php (ключ сессии) — этап DownloadWorker.
 package libgen
 
 import (
@@ -30,7 +40,7 @@ func New() *Adapter {
 
 func (a *Adapter) ID() string             { return "libgen" }
 func (a *Adapter) DisplayName() string    { return "Library Genesis" }
-func (a *Adapter) DefaultBaseURL() string { return "https://libgen.ad" }
+func (a *Adapter) DefaultBaseURL() string { return "https://libgen.gl" }
 
 // Search выполняет поиск по запросу query.
 func (a *Adapter) Search(ctx context.Context, baseURL, query string) ([]model.Book, error) {
@@ -45,12 +55,12 @@ func (a *Adapter) Search(ctx context.Context, baseURL, query string) ([]model.Bo
 	return ParseSearchResults(body)
 }
 
-// DownloadLinks возвращает ссылки скачивания для книги с идентификатором id.
+// DownloadLinks возвращает ссылку скачивания для книги с идентификатором id (MD5).
 func (a *Adapter) DownloadLinks(ctx context.Context, baseURL, id string) ([]model.DownloadLink, error) {
 	if strings.TrimSpace(id) == "" {
 		return nil, fmt.Errorf("libgen: empty book id")
 	}
-	endpoint := fmt.Sprintf("%s/bookdown.php?md5=%s", strings.TrimRight(baseURL, "/"), url.QueryEscape(id))
+	endpoint := fmt.Sprintf("%s/ads.php?md5=%s", strings.TrimRight(baseURL, "/"), url.QueryEscape(id))
 	body, err := a.client.GetBody(ctx, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("libgen download links: %w", err)
@@ -58,9 +68,8 @@ func (a *Adapter) DownloadLinks(ctx context.Context, baseURL, id string) ([]mode
 	return ParseDownloadLinks(body, baseURL)
 }
 
-// ParseSearchResults извлекает книги из HTML выдачи. Ожидаемая структура строки:
-// <tr><td>1</td><td><a href="/bookdown.php?md5=ID&id=...">Название</a></td>
-//     <td>Автор, год</td>…<td><a href="...">fb2</a></td>…</tr>
+// ParseSearchResults извлекает книги из HTML выдачи /index.php?req=...
+// Строка считается книгой, если в ней есть ссылка edition.php (заголовок) и ads.php?md5= (идентификатор).
 func ParseSearchResults(body []byte) ([]model.Book, error) {
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
@@ -82,89 +91,90 @@ func ParseSearchResults(body []byte) ([]model.Book, error) {
 	return books, nil
 }
 
+// parseRow разбирает одну строку таблицы выдачи (9 колонок):
+// td0 — заголовок (<a href="edition.php?id=...">), td1 — автор, td6 — размер, td7 — формат,
+// td8 — зеркала (<a href="/ads.php?md5=<MD5>">). Колонки фиксированы разметкой tablelibgen.
 func parseRow(tr *html.Node) (model.Book, bool) {
-	var bookLink *html.Node
-	var authorCell string
-	var format string
-
+	var tds []*html.Node
 	for el := tr.FirstChild; el != nil; el = el.NextSibling {
-		if el.Type != html.ElementNode || el.DataAtom != atom.Td {
-			continue
-		}
-		hasBookdownLink := false
-		for a := el.FirstChild; a != nil; a = a.NextSibling {
-			if a.Type != html.ElementNode || a.DataAtom != atom.A {
-				continue
-			}
-			href := attr(a, "href")
-			if !strings.Contains(href, "bookdown.php") {
-				continue
-			}
-			if bookLink == nil {
-				bookLink = a
-				hasBookdownLink = true
-				if f := formatFromLabel(strings.ToLower(strings.TrimSpace(nodeText(a)))); f != "" {
-					format = f
-				}
-			} else if format == "" {
-				if f := formatFromLabel(strings.ToLower(strings.TrimSpace(nodeText(a)))); f != "" {
-					format = f
-				}
-			}
-		}
-		text := strings.TrimSpace(nodeText(el))
-		if bookLink != nil && authorCell == "" && !hasBookdownLink &&
-			text != "" && !isRowNumber(text) && formatFromLabel(strings.ToLower(text)) == "" {
-			authorCell = text
+		if el.Type == html.ElementNode && el.DataAtom == atom.Td {
+			tds = append(tds, el)
 		}
 	}
-	if bookLink == nil {
+
+	titleLink, md5 := findTitleAndMD5(tr)
+	if titleLink == nil || md5 == "" {
 		return model.Book{}, false
 	}
-	title := strings.TrimSpace(nodeText(bookLink))
+	title := strings.TrimSpace(nodeText(titleLink))
 	if title == "" {
 		return model.Book{}, false
 	}
-	href := attr(bookLink, "href")
-	id := md5FromHref(href)
-	if id == "" {
-		return model.Book{}, false
+
+	book := model.Book{ID: md5, Title: title}
+	if len(tds) >= 2 {
+		book.Author = strings.TrimSpace(nodeText(tds[1]))
 	}
-	return model.Book{
-		ID:     id,
-		Title:  title,
-		Author: authorCell,
-		Format: format,
-	}, true
+	if len(tds) >= 7 {
+		book.Size = parseSize(nodeText(tds[6]))
+	}
+	if len(tds) >= 8 {
+		book.Format = formatFromLabel(strings.ToLower(strings.TrimSpace(nodeText(tds[7]))))
+	}
+	return book, true
 }
 
-// isRowNumber — клетка с порядковым номером строки («1», «2», …).
-func isRowNumber(s string) bool {
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
+// findTitleAndMD5 ищет в строке ссылку заголовка (edition.php?id=...) и MD5 из зеркала
+// (ads.php?md5=<MD5>, хвост вида &downloadname=... отбрасывается).
+func findTitleAndMD5(tr *html.Node) (*html.Node, string) {
+	var titleLink *html.Node
+	var md5 string
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.DataAtom == atom.A {
+			href := attr(n, "href")
+			if titleLink == nil && strings.HasPrefix(strings.TrimPrefix(href, "/"), "edition.php?id=") {
+				titleLink = n
+			}
+			if md5 == "" && strings.Contains(href, "ads.php?md5=") {
+				if u, err := url.Parse(href); err == nil {
+					md5 = u.Query().Get("md5")
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
 		}
 	}
-	return s != ""
+	walk(tr)
+	return titleLink, md5
 }
 
-// ParseDownloadLinks извлекает ссылки на файлы со страницы bookdown.
+// ParseDownloadLinks извлекает ссылку скачивания со страницы /ads.php?md5=<MD5>.
+// Формат файла на этой странице не указывается — Format пуст.
 func ParseDownloadLinks(body []byte, baseURL string) ([]model.DownloadLink, error) {
 	doc, err := html.Parse(bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("libgen: parse html: %w", err)
 	}
 	var links []model.DownloadLink
+	seen := map[string]bool{}
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode && n.DataAtom == atom.A {
 			href := attr(n, "href")
-			if strings.Contains(href, "get.php") || strings.Contains(href, "dialog.php") {
+			if strings.Contains(href, "get.php?md5=") {
+				abs := href
 				if strings.HasPrefix(href, "/") {
-					href = strings.TrimRight(baseURL, "/") + href
+					abs = strings.TrimRight(baseURL, "/") + href
+				} else if !strings.Contains(href, "://") {
+					// относительная ссылка вида get.php?... (страница ads.php в корне сайта)
+					abs = strings.TrimRight(baseURL, "/") + "/" + href
 				}
-				label := strings.ToLower(strings.TrimSpace(nodeText(n)))
-				links = append(links, model.DownloadLink{URL: href, Format: formatFromLabel(label)})
+				if !seen[abs] {
+					seen[abs] = true
+					links = append(links, model.DownloadLink{URL: abs})
+				}
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
@@ -173,14 +183,6 @@ func ParseDownloadLinks(body []byte, baseURL string) ([]model.DownloadLink, erro
 	}
 	walk(doc)
 	return links, nil
-}
-
-func md5FromHref(href string) string {
-	u, err := url.Parse(href)
-	if err != nil {
-		return ""
-	}
-	return u.Query().Get("md5")
 }
 
 func attr(n *html.Node, key string) string {
@@ -205,6 +207,29 @@ func nodeText(n *html.Node) string {
 	}
 	walk(n)
 	return sb.String()
+}
+
+// parseSize парсит «7 MB», «814 kB», «3435K» и т.п. в байты; 0 если не распознано.
+func parseSize(s string) int64 {
+	lower := strings.ToLower(strings.ReplaceAll(s, "\u00a0", " "))
+	lower = strings.TrimSpace(lower)
+	if lower == "" {
+		return 0
+	}
+	mult := int64(1)
+	switch {
+	case strings.Contains(lower, "mb"), strings.HasSuffix(lower, "m"):
+		mult = 1024 * 1024
+	case strings.Contains(lower, "kb"), strings.HasSuffix(lower, "k"):
+		mult = 1024
+	case strings.Contains(lower, "gb"), strings.HasSuffix(lower, "g"):
+		mult = 1024 * 1024 * 1024
+	}
+	var num float64
+	if _, err := fmt.Sscanf(lower, "%f", &num); err != nil {
+		return 0
+	}
+	return int64(num * float64(mult))
 }
 
 func formatFromLabel(label string) string {
