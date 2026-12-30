@@ -18,7 +18,9 @@ class EpubParser : BookParser {
                     EpubDocumentParser(archive).parse()
                 }
             is BookSource.ContentUri ->
-                throw UnsupportedOperationException("EPUB из content-URI — TODO: чтение через ContentResolver")
+                // SAF-книги приложение копирует в кэш до парсинга (ContentUriCache в app);
+                // до парсера content-URI доходить не должен.
+                throw UnsupportedOperationException("EPUB из content-URI: ожидается путь к файлу (кэш SAF)")
         }
     }
 }

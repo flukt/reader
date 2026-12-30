@@ -1,11 +1,15 @@
 package dev.reader.feature.reader
 
+import android.graphics.Bitmap
 import dev.reader.bookio.api.loader.BookDocumentLoader
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.BookDocument
 import dev.reader.bookio.api.model.Chapter
 import dev.reader.bookio.api.model.Footnote
 import dev.reader.bookio.api.model.Span
+import dev.reader.bookio.api.render.FixedLayoutRenderer
+import dev.reader.bookio.api.render.FixedLayoutRendererFactory
+import dev.reader.bookio.api.source.BookSource
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
 import dev.reader.core.domain.repo.BookRepository
@@ -24,6 +28,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -34,10 +39,10 @@ import org.junit.Test
  */
 class ReaderViewModelTest {
 
-    private class FakeBookRepository(private val book: Book?) : BookRepository {
+    private class FakeBookRepository(private val books: List<Book>) : BookRepository {
         var markedOpened: String? = null
-        override fun observeAll(): Flow<List<Book>> = flowOf(listOfNotNull(book))
-        override suspend fun getById(id: String): Book? = book?.takeIf { it.id == id }
+        override fun observeAll(): Flow<List<Book>> = flowOf(books)
+        override suspend fun getById(id: String): Book? = books.firstOrNull { it.id == id }
         override suspend fun upsert(book: Book) = Unit
         override suspend fun delete(id: String) = Unit
         override suspend fun updateProgress(id: String, percent: Int) = Unit
@@ -49,6 +54,33 @@ class ReaderViewModelTest {
             document ?: error("Документ не задан")
     }
 
+    /** Фейк-рендерер фикс-формата: bitmap в unit-тестах недоступен (android.jar — заглушки). */
+    private class FakeFixedRenderer(private val pages: Int) : FixedLayoutRenderer {
+        var closed = false
+        override val pageCount: Int = pages
+        override fun renderPage(index: Int, widthPx: Int, heightPx: Int): Bitmap =
+            throw UnsupportedOperationException("bitmap недоступен в unit-тестах")
+        override fun close() { closed = true }
+    }
+
+    private class FakeFixedFactory(
+        private val renderer: FakeFixedRenderer? = null,
+        private val openError: String? = null,
+    ) : FixedLayoutRendererFactory {
+        var openedSource: BookSource? = null
+        var openedExtension: String? = null
+
+        override fun supportsExtension(extension: String) =
+            extension.lowercase() in setOf("pdf", "djvu", "djv")
+
+        override fun open(source: BookSource, extension: String): FixedLayoutRenderer {
+            openedSource = source
+            openedExtension = extension
+            openError?.let { throw UnsupportedOperationException(it) }
+            return renderer ?: error("Рендерер не задан")
+        }
+    }
+
     private val book = Book(
         id = "book-1",
         title = "Тестовая книга",
@@ -56,6 +88,13 @@ class ReaderViewModelTest {
         format = BookFormat.EPUB,
         location = "/tmp/book.epub",
         addedAtEpochMs = 0L,
+    )
+
+    private val pdfBook = book.copy(
+        id = "book-pdf",
+        title = "PDF-книга",
+        format = BookFormat.PDF,
+        location = "/tmp/book.pdf",
     )
 
     // Текст: "Текст [1] продолжение" (21 символ). Геометрия теста: плотность 1,
@@ -88,7 +127,7 @@ class ReaderViewModelTest {
     @Before
     fun setup() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        repository = FakeBookRepository(book)
+        repository = FakeBookRepository(listOf(book))
         viewModel = newViewModel(repository)
     }
 
@@ -97,9 +136,13 @@ class ReaderViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun newViewModel(repo: BookRepository) = ReaderViewModel(
+    private fun newViewModel(
+        repo: BookRepository,
+        factory: FixedLayoutRendererFactory = FakeFixedFactory(),
+    ) = ReaderViewModel(
         bookRepository = repo,
         documentLoader = FakeLoader(document),
+        fixedLayoutRendererFactory = factory,
         // 1 строка на блок — текст гарантированно в одну строку.
         paginationEngine = PaginationEngine(TextMeasurer { _, _, _ -> 1 }),
         tapResolver = TapResolver(),
@@ -161,7 +204,7 @@ class ReaderViewModelTest {
 
     @Test
     fun `missing book sets error`() = runTest {
-        val vm = newViewModel(FakeBookRepository(book = null))
+        val vm = newViewModel(FakeBookRepository(books = emptyList()))
 
         vm.onBookOpened("nonexistent")
 
@@ -181,5 +224,126 @@ class ReaderViewModelTest {
         val state = viewModel.uiState.value
         assertEquals(0, state.currentPageIndex)
         assertEquals(1, state.pageCount)
+    }
+
+    // ---------- фиксированные форматы (PDF/DJVU) ----------
+
+    @Test
+    fun `pdf book opens in fixed page mode`() = runTest {
+        val renderer = FakeFixedRenderer(pages = 5)
+        val factory = FakeFixedFactory(renderer)
+        val repo = FakeBookRepository(listOf(pdfBook))
+        val vm = newViewModel(repo, factory)
+
+        vm.onBookOpened(pdfBook.id)
+
+        val state = vm.uiState.value
+        assertTrue("ожидался фикс-режим", state.fixedMode)
+        assertEquals(5, state.pageCount)
+        assertEquals(0, state.currentPageIndex)
+        assertNull(state.page) // пагинации нет
+        assertEquals(emptyList<ChapterSummary>(), state.chapters)
+        assertFalse(state.isLoading)
+        assertNull(state.error)
+        assertEquals(pdfBook.id, repo.markedOpened)
+        // Файл открыт как FilePath с расширением pdf.
+        assertEquals(BookSource.FilePath("/tmp/book.pdf"), factory.openedSource)
+        assertEquals("pdf", factory.openedExtension)
+    }
+
+    @Test
+    fun `fixed mode navigation stays within bounds`() = runTest {
+        val renderer = FakeFixedRenderer(pages = 3)
+        val repo = FakeBookRepository(listOf(pdfBook))
+        val vm = newViewModel(repo, FakeFixedFactory(renderer))
+
+        vm.onBookOpened(pdfBook.id)
+
+        vm.prevPage() // за границей — без изменений
+        assertEquals(0, vm.uiState.value.currentPageIndex)
+
+        vm.nextPage()
+        vm.nextPage()
+        assertEquals(2, vm.uiState.value.currentPageIndex)
+
+        vm.nextPage() // за последней страницей — без изменений
+        assertEquals(2, vm.uiState.value.currentPageIndex)
+    }
+
+    @Test
+    fun `content uri book opens as ContentUri source`() = runTest {
+        val safBook = pdfBook.copy(location = "content://docs/provider/doc123")
+        val renderer = FakeFixedRenderer(pages = 2)
+        val factory = FakeFixedFactory(renderer)
+        val vm = newViewModel(FakeBookRepository(listOf(safBook)), factory)
+
+        vm.onBookOpened(safBook.id)
+
+        assertEquals(BookSource.ContentUri("content://docs/provider/doc123"), factory.openedSource)
+        assertTrue(vm.uiState.value.fixedMode)
+    }
+
+    @Test
+    fun `unknown format falls back to location extension`() = runTest {
+        // Формат UNKNOWN, но файл .pdf — рендерер должен выбраться по расширению.
+        val unclearBook = book.copy(id = "book-x", format = BookFormat.UNKNOWN, location = "/tmp/file.pdf")
+        val renderer = FakeFixedRenderer(pages = 1)
+        val factory = FakeFixedFactory(renderer)
+        val vm = newViewModel(FakeBookRepository(listOf(unclearBook)), factory)
+
+        vm.onBookOpened(unclearBook.id)
+
+        assertEquals("pdf", factory.openedExtension)
+        assertTrue(vm.uiState.value.fixedMode)
+    }
+
+    @Test
+    fun `renderer open failure surfaces error`() = runTest {
+        // DJVU-заглушка: открытие бросает понятную ошибку — она попадает в состояние.
+        val djvuBook = pdfBook.copy(id = "book-djvu", format = BookFormat.DJVU, location = "/tmp/book.djvu")
+        val factory = FakeFixedFactory(openError = "DJVU пока не поддерживается")
+        val vm = newViewModel(FakeBookRepository(listOf(djvuBook)), factory)
+
+        vm.onBookOpened(djvuBook.id)
+
+        val state = vm.uiState.value
+        assertEquals("DJVU пока не поддерживается", state.error)
+        assertFalse(state.isLoading)
+        assertFalse(state.fixedMode)
+    }
+
+    @Test
+    fun `opening another book closes previous fixed renderer`() = runTest {
+        val renderer = FakeFixedRenderer(pages = 1)
+        val repo = FakeBookRepository(listOf(pdfBook, book))
+        val vm = newViewModel(repo, FakeFixedFactory(renderer))
+
+        vm.onBookOpened(pdfBook.id)
+        assertTrue(vm.uiState.value.fixedMode)
+
+        vm.onBookOpened(book.id) // рефлоу-книга
+        assertTrue("рендерер предыдущей книги должен быть закрыт", renderer.closed)
+        assertFalse(vm.uiState.value.fixedMode)
+    }
+
+    @Test
+    fun `onCleared closes fixed renderer`() = runTest {
+        val renderer = FakeFixedRenderer(pages = 1)
+        val vm = newViewModel(FakeBookRepository(listOf(pdfBook)), FakeFixedFactory(renderer))
+        vm.onBookOpened(pdfBook.id)
+
+        // onCleared — protected метод ViewModel; в unit-тесте вызываем рефлексией.
+        ReaderViewModel::class.java.getDeclaredMethod("onCleared")
+            .apply { isAccessible = true }
+            .invoke(vm)
+
+        assertTrue(renderer.closed)
+    }
+
+    @Test
+    fun `renderFixedPage returns null when renderer missing`() = runTest {
+        // Рефлоу-книга открыта: фикс-рендерера нет — renderFixedPage не падает.
+        openBookWithGeometry()
+        assertNull(viewModel.renderFixedPage(widthPx = 100, heightPx = 100))
     }
 }

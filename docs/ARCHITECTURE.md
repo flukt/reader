@@ -35,13 +35,25 @@ Android-читалка: Kotlin + Compose (MVVM), Go-слой поиска по �
 Два пути рендера, объединённые экраном читалки:
 
 1. **Рефлоу (EPUB, FB2)** — парсер (`bookio/*`) приводит формат к нейтральной модели
-   `BookDocument` (главы → блоки → span'ы). `PaginationEngine` (feature/reader) раскладывает
-   блоки по страницам через `TextMeasurer` (в проде — `StaticLayout`; в тестах — фейк).
+   `BookDocument` (главы → блоки: текст/заголовки/изображения/таблицы → span'ы).
+   `PaginationEngine` (feature/reader) раскладывает блоки по страницам через `TextMeasurer`
+   (в проде — `StaticLayout`; в тестах — фейк): текст режется по строкам, таблицы — по строкам
+   ячеек, изображения переносятся на следующую страницу целиком. CSS — прагматичный сабсет
+   по ADR 0001 (text-align, font-size, bold/italic из `<style>`-блоков, подключённых
+   stylesheet'ов и inline-style; простые селекторы, без комбинаторов и каскада).
    Тап резолвится `TapResolver`'ом в span; span со `footnoteId` открывает `FootnotePopup`
    (требование: сноска — всплывающая подсказка, а не переход в конец книги).
-2. **Фиксированные форматы (PDF, DJVU)** — `FixedLayoutRenderer` постранично рендерит
-   bitmap'ы (Pdfium / DjVuLibre JNI). На скелете — заглушки с понятными ошибками;
-   UI-путь «страница-изображение» описан здесь как целевой и реализуется следом.
+2. **Фиксированные форматы (PDF, DJVU)** — порт `FixedLayoutRendererFactory`/`FixedLayoutRenderer`
+   в `bookio/api`; читалка работает только с портом, реализации привязываются в DI app.
+   UI-путь «страница-изображение»: `ReaderViewModel` (fixedMode) + `ReaderScreen`
+   (bitmap страницы, тап-зоны: левая треть — назад, правые две трети — вперёд).
+   - **PDF** — встроенный `android.graphics.pdf.PdfRenderer` (pdfium в AOSP, API 21+):
+     ноль зависимостей, работает с FilePath и content-URI (SAF). Ограничения: зашифрованные
+     паролем PDF не открываются (понятная ошибка), аннотации не рендерятся. PdfiumAndroid
+     отклонён: старая библиотека, требует jetifier, ~6 МБ натива на ABI.
+   - **DJVU** — отложен: DjVuLibre распространяется под GPL v2+ (не LGPL!), AGENTS.md п.5
+     его не разрешает; нужен отдельный ADR + LICENSE-файл проекта. До решения формат
+     открывается с понятной ошибкой (`DjvuFixedLayoutRendererFactory`).
 
 Шрифты и темы — в `core/designsystem`: `ReaderTheme` (light/dark/sepia/paper),
 `BundledFonts` (OFL-шрифты из res/font, скачиваются `scripts/fetch-fonts.sh`,
@@ -85,6 +97,8 @@ JSON в доменные модели. UI (`feature/catalog`) работает �
   покрытые тестами без эмулятора.
 - DataStore: настройки (тема, шрифт, масштаб, флаги ИИ).
 - SAF-импорт: файлы внешних источников → `ImportBookUseCase` (локация = URI/путь).
+  Книги с content-URI при открытии копируются в кэш приложения (`ContentUriCache`, app):
+  парсеры и рендереры получают обычный файл; повторное открытие поток не перечитывает.
 
 ## Тесты
 

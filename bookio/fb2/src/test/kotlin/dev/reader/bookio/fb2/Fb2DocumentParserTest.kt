@@ -1,6 +1,7 @@
 package dev.reader.bookio.fb2
 
 import dev.reader.bookio.api.model.Block
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -103,4 +104,108 @@ class Fb2DocumentParserTest {
         assertEquals(1, doc.chapters.size)
         assertNull(doc.chapters[0].title)
     }
+
+    // ---------- изображения: binary / data-URI / внешние ----------
+
+    /** Base64 от байтов «PNGDATA» (данные фиктивные, важен только путь декодирования). */
+    private val pngBase64 = "UE5HREFUQQ=="
+    private val expectedBytes = "PNGDATA".toByteArray()
+
+    @Test
+    fun `binary image bytes decoded from base64`() {
+        val doc = Fb2DocumentParser.parse(
+            """
+            <Fiction><body><section>
+              <image l:href="#img1" alt="Обложка"/>
+              <binary id="img1" content-type="image/png">$pngBase64</binary>
+            </section></body></Fiction>
+            """.trimIndent(),
+        )
+        val image = doc.chapters[0].blocks.filterIsInstance<Block.Image>().single()
+        assertEquals("#img1", image.resourceRef)
+        assertArrayEquals(expectedBytes, image.bytes)
+    }
+
+    @Test
+    fun `image without matching binary yields null bytes`() {
+        val doc = Fb2DocumentParser.parse(
+            """<Fiction><body><section><image l:href="#absent"/></section></body></Fiction>"""
+        )
+        val image = doc.chapters[0].blocks.filterIsInstance<Block.Image>().single()
+        assertNull(image.bytes)
+    }
+
+    @Test
+    fun `data uri image decoded`() {
+        val doc = Fb2DocumentParser.parse(
+            """<Fiction><body><section><image l:href="data:image/png;base64,$pngBase64"/></section></body></Fiction>"""
+        )
+        val image = doc.chapters[0].blocks.filterIsInstance<Block.Image>().single()
+        assertArrayEquals(expectedBytes, image.bytes)
+    }
+
+    @Test
+    fun `external image read via reader callback`() {
+        var requestedHref: String? = null
+        val doc = Fb2DocumentParser.parse(
+            """<Fiction><body><section><image l:href="images/cover.png"/></section></body></Fiction>"""
+        ) { href ->
+            requestedHref = href
+            if (href == "images/cover.png") expectedBytes else null
+        }
+        assertEquals("images/cover.png", requestedHref)
+        val image = doc.chapters[0].blocks.filterIsInstance<Block.Image>().single()
+        assertArrayEquals(expectedBytes, image.bytes)
+    }
+
+    @Test
+    fun `external image missing from reader yields null bytes`() {
+        val doc = Fb2DocumentParser.parse(
+            """<Fiction><body><section><image l:href="images/absent.png"/></section></body></Fiction>""",
+            externalImageReader = { null },
+        )
+        val image = doc.chapters[0].blocks.filterIsInstance<Block.Image>().single()
+        assertNull(image.bytes)
+    }
+
+    // ---------- таблицы ----------
+
+    @Test
+    fun `table parsed with header flags and spans`() {
+        val doc = Fb2DocumentParser.parse(
+            """
+            <Fiction><body><section>
+              <table>
+                <tr><th><p>Автор</p></th><th>Год</th></tr>
+                <tr><td>Пушкин</td><td>1836</td></tr>
+              </table>
+            </section></body></Fiction>
+            """.trimIndent(),
+        )
+        val table = doc.chapters[0].blocks.filterIsInstance<Block.Table>().single()
+        assertEquals(2, table.rows.size)
+
+        assertEquals(listOf(true, true), table.rows[0].cells.map { it.isHeader })
+        assertEquals(listOf("Автор", "Год"), table.rows[0].cells.map { cellText(it) })
+        assertEquals(listOf(false, false), table.rows[1].cells.map { it.isHeader })
+        assertEquals(listOf("Пушкин", "1836"), table.rows[1].cells.map { cellText(it) })
+    }
+
+    @Test
+    fun `table inside footnote is parsed too`() {
+        val doc = Fb2DocumentParser.parse(
+            """
+            <Fiction><body>
+              <p>Текст<a class="footnote" href="#fn1">[1]</a></p>
+              <footnote id="fn1"><table><tr><td>Ячейка сноски</td></tr></table></footnote>
+            </body></Fiction>
+            """.trimIndent(),
+        )
+        val footnote = doc.footnotes["fn1"]!!
+        val table = footnote.blocks.filterIsInstance<Block.Table>().single()
+        assertEquals("Ячейка сноски", cellText(table.rows[0].cells.single()))
+    }
+
+    private fun cellText(cell: Block.Table.Cell): String =
+        cell.spans.joinToString("") { it.text }
 }

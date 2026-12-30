@@ -9,8 +9,9 @@ android {
 
     defaultConfig {
         minSdk = 26
-        // TODO(реализация): externalNativeBuild + CMake для JNI-обёртки DjVuLibre (LGPL).
-        //  ndkVersion и cmake будут подключены на этапе реализации нативного слоя.
+        // TODO(реализация): externalNativeBuild + CMake для JNI-обёртки DjVuLibre.
+        //  ВНИМАНИЕ: DjVuLibre — GPL v2+ (не LGPL!), AGENTS.md п.5 его не разрешает;
+        //  нативный слой отложен до решения в ADR (см. docs/REQUIREMENTS.md п.6).
     }
 
     compileOptions {

@@ -17,10 +17,6 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // PdfiumAndroid (bookio:pdf) публикуется на JitPack.
-        maven("https://jitpack.io") {
-            content { includeGroup("com.github.barteksc") }
-        }
     }
 }
 

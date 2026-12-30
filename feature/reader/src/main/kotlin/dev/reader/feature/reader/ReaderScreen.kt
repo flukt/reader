@@ -1,7 +1,11 @@
 package dev.reader.feature.reader
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,12 +27,18 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
@@ -40,6 +50,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.Footnote
 import dev.reader.feature.reader.pagination.Page
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.max
+import androidx.compose.foundation.Image as ComposeImage
+import dev.reader.bookio.api.model.TextAlign as ModelTextAlign
 
 @OptIn(ExperimentalMaterial3Api::class) // TopAppBar пока экспериментальный API material3
 @Composable
@@ -56,13 +71,12 @@ fun ReaderScreen(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val widthPx = with(density) { maxWidth.toPx() }.toInt()
+        val heightPx = with(density) { maxHeight.toPx() }.toInt()
+
         // Сообщаем ViewModel геометрию для пагинации.
         LaunchedEffect(maxWidth, maxHeight) {
-            viewModel.onPageGeometryChanged(
-                widthPx = with(density) { maxWidth.toPx() }.toInt(),
-                heightPx = with(density) { maxHeight.toPx() }.toInt(),
-                density = density.density,
-            )
+            viewModel.onPageGeometryChanged(widthPx = widthPx, heightPx = heightPx, density = density.density)
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -76,6 +90,15 @@ fun ReaderScreen(
             when {
                 state.error != null -> ErrorContent(state.error!!)
                 state.isLoading -> LoadingContent()
+                state.fixedMode -> FixedPageContent(
+                    pageIndex = state.currentPageIndex,
+                    pageCount = state.pageCount,
+                    widthPx = widthPx,
+                    heightPx = heightPx,
+                    renderPage = viewModel::renderFixedPage,
+                    onPrevTap = viewModel::prevPage,
+                    onNextTap = viewModel::nextPage,
+                )
                 state.page == null -> EmptyPageContent()
                 else -> PageContent(
                     page = state.page!!,
@@ -104,6 +127,49 @@ fun ReaderScreen(
     }
 }
 
+/**
+ * Страница фиксированного формата (PDF/DJVU): изображение страницы + тап-зоны
+ * (левая треть — назад, правые две трети — вперёд).
+ */
+@Composable
+private fun FixedPageContent(
+    pageIndex: Int,
+    pageCount: Int,
+    widthPx: Int,
+    heightPx: Int,
+    renderPage: (Int, Int) -> Bitmap?,
+    onPrevTap: () -> Unit,
+    onNextTap: () -> Unit,
+) {
+    var bitmap by remember(pageIndex, widthPx, heightPx) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(pageIndex, widthPx, heightPx) {
+        bitmap = withContext(Dispatchers.Default) { renderPage(widthPx, heightPx) }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(pageIndex) {
+                detectTapGestures { offset ->
+                    if (offset.x < size.width / 3f) onPrevTap() else onNextTap()
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            ComposeImage(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "Страница ${pageIndex + 1} из $pageCount",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Fit,
+            )
+        } else {
+            CircularProgressIndicator()
+        }
+    }
+}
+
 @Composable
 private fun PageContent(page: Page, onTextTap: (Float, Float) -> Unit) {
     Column(
@@ -117,29 +183,136 @@ private fun PageContent(page: Page, onTextTap: (Float, Float) -> Unit) {
             .verticalScroll(rememberScrollState()),
     ) {
         for (placed in page.blocks) {
-            BlockContent(placed.block)
+            BlockContent(
+                block = placed.block,
+                tableRowOffset = placed.rowOffsetInBlock,
+                tableRowCount = if (placed.block is Block.Table) placed.lineCount else Int.MAX_VALUE,
+            )
             Spacer(Modifier.height(8.dp))
         }
     }
 }
 
+/**
+ * Рендер блока нейтральной модели. Таблицы, разрезанные пагинацией на страницы,
+ * отображают только свои строки со смещением [tableRowOffset].
+ */
 @Composable
-private fun BlockContent(block: Block) {
+private fun BlockContent(
+    block: Block,
+    tableRowOffset: Int = 0,
+    tableRowCount: Int = Int.MAX_VALUE,
+) {
     when (block) {
         is Block.Text -> Text(
             text = block.toAnnotatedString(),
-            style = MaterialTheme.typography.bodyLarge,
+            style = bodyStyle(block.fontScale),
+            modifier = Modifier.fillMaxWidth(),
+            textAlign = block.align?.toComposeAlign(),
         )
         is Block.Heading -> Text(
             text = block.text,
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(top = 8.dp),
         )
-        is Block.Image -> Text(
-            text = "[изображение: ${block.resourceRef}]",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        is Block.Image -> ImageContent(block)
+        is Block.Table -> TableContent(block, rowOffset = tableRowOffset, rowCount = tableRowCount)
+    }
+}
+
+/** Стиль основного текста с множителем CSS font-size (сабсет ADR 0001). */
+@Composable
+private fun bodyStyle(fontScale: Float?): TextStyle {
+    val base = MaterialTheme.typography.bodyLarge
+    if (fontScale == null || fontScale <= 0f) return base
+    return base.copy(fontSize = base.fontSize * fontScale)
+}
+
+private fun ModelTextAlign.toComposeAlign(): TextAlign = when (this) {
+    ModelTextAlign.LEFT -> TextAlign.Left
+    ModelTextAlign.CENTER -> TextAlign.Center
+    ModelTextAlign.RIGHT -> TextAlign.Right
+    ModelTextAlign.JUSTIFY -> TextAlign.Justify
+}
+
+/** Изображение книги: декод байтов с даунсэмплингом; без данных — текстовая заглушка. */
+@Composable
+private fun ImageContent(image: Block.Image) {
+    val bytes = image.bytes
+    if (bytes == null || bytes.isEmpty()) {
+        ImagePlaceholder(image.altText?.ifBlank { null } ?: image.resourceRef)
+        return
+    }
+
+    var bitmap by remember(bytes) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(bytes) {
+        bitmap = withContext(Dispatchers.Default) { decodeSampled(bytes) }
+    }
+    val bmp = bitmap
+    if (bmp == null) {
+        // Декод не удался (или ещё идёт) — заглушка вместо пустоты.
+        ImagePlaceholder(image.altText ?: image.resourceRef)
+    } else {
+        ComposeImage(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = image.altText,
+            modifier = Modifier.fillMaxWidth(),
+            contentScale = ContentScale.FillWidth,
         )
+    }
+}
+
+@Composable
+private fun ImagePlaceholder(description: String) {
+    Text(
+        text = "[изображение: $description]",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+/** Декод с даунсэмплингом: ограничивает максимальную сторону (защита памяти на больших картинках). */
+private fun decodeSampled(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sampleSize = 1
+    while (max(bounds.outWidth, bounds.outHeight) / sampleSize > MAX_IMAGE_DIMENSION_PX) {
+        sampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) }.getOrNull()
+}
+
+private const val MAX_IMAGE_DIMENSION_PX = 2048
+
+/** Таблица: строки ячеек с рамками; заголовочные ячейки (<th>) — полужирным. */
+@Composable
+private fun TableContent(table: Block.Table, rowOffset: Int, rowCount: Int) {
+    val rows = table.rows
+    if (rows.isEmpty()) return
+    val from = rowOffset.coerceIn(0, rows.size)
+    val to = (from + rowCount).coerceIn(from, rows.size)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        for (row in rows.subList(from, to)) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                for (cell in row.cells) {
+                    Text(
+                        text = cell.spans.joinToString("") { it.text },
+                        modifier = Modifier
+                            .weight(1f)
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                            .padding(6.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (cell.isHeader) FontWeight.Bold else null,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -181,15 +354,10 @@ fun FootnotePopup(
                         .heightIn(max = 320.dp)
                         .verticalScroll(rememberScrollState()),
                 ) {
+                    // Тот же рендер блоков, что и на странице (картинки/таблицы — полноценно).
                     for (block in footnote.blocks) {
-                        when (block) {
-                            is Block.Text -> Text(
-                                block.spans.joinToString("") { it.text },
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            is Block.Heading -> Text(block.text, style = MaterialTheme.typography.titleSmall)
-                            is Block.Image -> Spacer(Modifier.height(4.dp))
-                        }
+                        BlockContent(block)
+                        Spacer(Modifier.height(4.dp))
                     }
                 }
                 Spacer(Modifier.height(12.dp))

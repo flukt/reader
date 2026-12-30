@@ -92,4 +92,146 @@ class PaginationEngineTest {
         val pages = engine.paginate(chapter, config)
         assertEquals(listOf(0, 1), pages.map { it.index })
     }
+
+    // ---------- изображения ----------
+
+    @Test
+    fun `image with dimensions occupies proportional lines`() {
+        // Контентная ширина 1000px, строка 10px: картинка 500x200 => высота 400px => 40 строк.
+        val chapter = Chapter(
+            "ch", null,
+            listOf(Block.Image(resourceRef = "img.png", widthPx = 500, heightPx = 200)),
+        )
+        val pages = engine.paginate(chapter, config)
+        // Выше страницы — переполнение на одной странице (прокрутка), а не разрез.
+        assertEquals(1, pages.size)
+        val placed = pages[0].blocks.single()
+        assertEquals(40, placed.lineCount)
+        assertEquals(0, placed.lineOffsetInBlock)
+    }
+
+    @Test
+    fun `image that does not fit moves to next page whole`() {
+        // 2+2 строки текста + картинка на 2 строки (1000x20 при ширине 1000): не влезает в остаток 1.
+        val chapter = Chapter(
+            "ch", null,
+            listOf(
+                textBlock("0123456789"), // 2 строки
+                textBlock("abcdefghij"), // 2 строки
+                Block.Image(resourceRef = "i.png", widthPx = 1000, heightPx = 20), // 2 строки
+            ),
+        )
+        val pages = engine.paginate(chapter, config)
+        assertEquals(2, pages.size)
+        assertEquals(2, pages[0].blocks.size) // только текст
+        val image = pages[1].blocks.single()
+        assertEquals(2, image.lineCount)
+        assertEquals(0, image.lineOffsetInBlock) // изображение не режется
+    }
+
+    @Test
+    fun `image without dimensions takes at least one line`() {
+        val chapter = Chapter("ch", null, listOf(Block.Image(resourceRef = "i.png")))
+        val pages = engine.paginate(chapter, config)
+        assertEquals(1, pages[0].blocks.single().lineCount)
+    }
+
+    @Test
+    fun `image without dimensions measures alt text`() {
+        // charsPerLine=5: alt из 12 символов => 3 строки.
+        val chapter = Chapter(
+            "ch", null,
+            listOf(Block.Image(resourceRef = "i.png", altText = "x".repeat(12))),
+        )
+        val pages = engine.paginate(chapter, config)
+        assertEquals(3, pages[0].blocks.single().lineCount)
+    }
+
+    // ---------- таблицы ----------
+
+    @Test
+    fun `table rows split across pages`() {
+        // Каждая строка — 1 строка высоты (ячейка «rN» = 2 символа < 5); 7 строк => 5+2.
+        val table = Block.Table(
+            (1..7).map { i -> Block.Table.Row(listOf(Block.Table.Cell(listOf(Span("r$i"))))) },
+        )
+        val pages = engine.paginate(Chapter("ch", null, listOf(table)), config)
+        assertEquals(2, pages.size)
+
+        val first = pages[0].blocks.single()
+        assertEquals(5, first.lineCount)
+        assertEquals(0, first.rowOffsetInBlock)
+
+        val second = pages[1].blocks.single()
+        assertEquals(2, second.lineCount)
+        assertEquals(5, second.rowOffsetInBlock) // продолжение той же таблицы
+    }
+
+    @Test
+    fun `table row taller than page overflows instead of being dropped`() {
+        // Ячейка на 12 строк при 5 строках на страницу: строка не режется — переполнение.
+        val tallCell = Block.Table.Cell(listOf(Span("x".repeat(60))))
+        val table = Block.Table(listOf(Block.Table.Row(listOf(tallCell))))
+        val pages = engine.paginate(Chapter("ch", null, listOf(table)), config)
+        assertEquals(1, pages.size)
+        val placed = pages[0].blocks.single()
+        assertEquals(1, placed.lineCount) // одна строка таблицы целиком
+        assertEquals(0, placed.startLineOnPage)
+        assertEquals(0, placed.rowOffsetInBlock)
+    }
+
+    @Test
+    fun `table after text continues on next page`() {
+        // Текст на 4 строки + таблица из 3 строк: в остаток (1 строка) влезает только первая.
+        val table = Block.Table(
+            (1..3).map { i -> Block.Table.Row(listOf(Block.Table.Cell(listOf(Span("c$i"))))) },
+        )
+        val chapter = Chapter(
+            "ch", null,
+            listOf(textBlock("0123456789"), textBlock("abcdefghij"), table),
+        )
+        val pages = engine.paginate(chapter, config)
+        assertEquals(2, pages.size)
+        // На первой странице: 2 текстовых блока + начало таблицы (1 строка).
+        assertEquals(3, pages[0].blocks.size)
+        val tablePart = pages[0].blocks[2]
+        assertEquals(1, tablePart.lineCount)
+        assertEquals(0, tablePart.rowOffsetInBlock)
+        // На второй — остальные 2 строки таблицы.
+        val rest = pages[1].blocks.single()
+        assertEquals(2, rest.lineCount)
+        assertEquals(1, rest.rowOffsetInBlock)
+    }
+
+    // ---------- CSS font-size (сабсет) ----------
+
+    @Test
+    fun `font scale is applied to measurement`() {
+        val recording = RecordingMeasurer()
+        val scaledEngine = PaginationEngine(recording)
+        val chapter = Chapter(
+            "ch", null,
+            listOf(Block.Text(listOf(Span("abcde")), fontScale = 2f)),
+        )
+        scaledEngine.paginate(chapter, config)
+        assertEquals(config.fontSizePx * 2f, recording.lastFontSizePx!!)
+    }
+
+    @Test
+    fun `missing font scale uses page font size`() {
+        val recording = RecordingMeasurer()
+        val scaledEngine = PaginationEngine(recording)
+        val chapter = Chapter("ch", null, listOf(textBlock("abcde")))
+        scaledEngine.paginate(chapter, config)
+        assertEquals(config.fontSizePx, recording.lastFontSizePx!!)
+    }
+
+    /** Измеритель, запоминающий размер шрифта последнего вызова. */
+    private class RecordingMeasurer : TextMeasurer {
+        var lastFontSizePx: Float? = null
+        override fun lineCount(text: String, widthPx: Int, fontSizePx: Float): Int {
+            lastFontSizePx = fontSizePx
+            return if (text.isEmpty()) 0 else ceil(text.length.toDouble() / 5).toInt()
+        }
+    }
 }

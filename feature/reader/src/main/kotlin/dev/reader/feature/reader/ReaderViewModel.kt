@@ -1,11 +1,17 @@
 package dev.reader.feature.reader
 
+import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.reader.bookio.api.loader.BookDocumentLoader
 import dev.reader.bookio.api.model.BookDocument
 import dev.reader.bookio.api.model.Footnote
+import dev.reader.bookio.api.render.FixedLayoutRenderer
+import dev.reader.bookio.api.render.FixedLayoutRendererFactory
+import dev.reader.bookio.api.source.BookSource
+import dev.reader.core.domain.model.Book
+import dev.reader.core.domain.model.BookFormat
 import dev.reader.feature.reader.pagination.Page
 import dev.reader.feature.reader.pagination.PageConfig
 import dev.reader.feature.reader.pagination.PaginationEngine
@@ -35,6 +41,8 @@ data class ReaderUiState(
     val currentPageIndex: Int = 0,
     val pageCount: Int = 0,
     val page: Page? = null,
+    /** Фиксированный формат (PDF/DJVU): страницы — изображения, пагинации нет. */
+    val fixedMode: Boolean = false,
     val footnotePopup: FootnotePopupState? = null,
     val error: String? = null,
 )
@@ -43,6 +51,7 @@ data class ReaderUiState(
 class ReaderViewModel @Inject constructor(
     private val bookRepository: BookRepository,
     private val documentLoader: BookDocumentLoader,
+    private val fixedLayoutRendererFactory: FixedLayoutRendererFactory,
     private val paginationEngine: PaginationEngine,
     private val tapResolver: TapResolver,
 ) : ViewModel() {
@@ -53,6 +62,7 @@ class ReaderViewModel @Inject constructor(
     private var document: BookDocument? = null
     private var pageConfig: PageConfig? = null
     private val pagesByChapter = mutableMapOf<Int, List<Page>>()
+    private var fixedRenderer: FixedLayoutRenderer? = null
 
     fun onBookOpened(bookId: String) {
         viewModelScope.launch {
@@ -63,6 +73,14 @@ class ReaderViewModel @Inject constructor(
                     _uiState.update { it.copy(isLoading = false, error = "Книга не найдена") }
                     return@launch
                 }
+                closeFixedRenderer() // рендерер предыдущей книги (если открывали фикс-формат)
+
+                val extension = fixedExtension(book)
+                if (fixedLayoutRendererFactory.supportsExtension(extension)) {
+                    openFixedBook(book, extension)
+                    return@launch
+                }
+
                 val doc = documentLoader.load(book)
                 document = doc
                 pagesByChapter.clear()
@@ -76,6 +94,7 @@ class ReaderViewModel @Inject constructor(
                         },
                         currentChapterIndex = 0,
                         currentPageIndex = 0,
+                        fixedMode = false,
                         footnotePopup = null,
                     )
                 }
@@ -111,6 +130,11 @@ class ReaderViewModel @Inject constructor(
         val state = _uiState.value
         val target = state.currentPageIndex + delta
         if (target !in 0 until state.pageCount) return
+        if (state.fixedMode) {
+            // Фикс-формат: страницы рендерит экран по currentPageIndex, пагинации нет.
+            _uiState.update { it.copy(currentPageIndex = target, footnotePopup = null) }
+            return
+        }
         // TODO(реализация): автоматический переход на следующую главу на границе страниц.
         updatePage(target)
     }
@@ -152,6 +176,21 @@ class ReaderViewModel @Inject constructor(
         _uiState.update { it.copy(footnotePopup = null) }
     }
 
+    /**
+     * Рендерит текущую страницу фиксированного формата (вызывается экраном
+     * с фонового потока). null — рендер невозможен; причина — в [ReaderUiState.error].
+     */
+    fun renderFixedPage(widthPx: Int, heightPx: Int): Bitmap? {
+        val renderer = fixedRenderer ?: return null
+        val index = _uiState.value.currentPageIndex
+        return try {
+            renderer.renderPage(index, widthPx, heightPx)
+        } catch (e: Exception) {
+            _uiState.update { it.copy(error = "Не удалось отрисовать страницу: ${e.message}") }
+            null
+        }
+    }
+
     private fun repaginate() {
         val doc = document ?: return
         val config = pageConfig ?: return // ждём геометрию от экрана
@@ -172,8 +211,60 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Расширение для выбора рендерера фикс-формата: из имени файла либо из формата книги
+     * (у непрозрачных content-URI SAF расширения может не быть).
+     */
+    private fun fixedExtension(book: Book): String {
+        val locationExt = book.location?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        if (locationExt in FIXED_EXTENSIONS) return locationExt
+        return when (book.format) {
+            BookFormat.PDF -> "pdf"
+            BookFormat.DJVU -> "djvu"
+            else -> ""
+        }
+    }
+
+    /** Открывает фиксированный формат (PDF/DJVU): постраничный рендер вместо пагинации. */
+    private suspend fun openFixedBook(book: Book, extension: String) {
+        val location = book.location ?: error("Книга «${book.title}» ещё не скачана")
+        val source = if (location.startsWith("content://")) {
+            BookSource.ContentUri(location)
+        } else {
+            BookSource.FilePath(location)
+        }
+
+        val renderer = fixedLayoutRendererFactory.open(source, extension)
+        fixedRenderer = renderer
+        bookRepository.markOpened(book.id, System.currentTimeMillis())
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                bookTitle = book.title,
+                chapters = emptyList(),
+                currentChapterIndex = 0,
+                currentPageIndex = 0,
+                pageCount = renderer.pageCount,
+                page = null,
+                fixedMode = true,
+                footnotePopup = null,
+            )
+        }
+    }
+
+    private fun closeFixedRenderer() {
+        runCatching { fixedRenderer?.close() }
+        fixedRenderer = null
+    }
+
+    override fun onCleared() {
+        closeFixedRenderer()
+        super.onCleared()
+    }
+
     private companion object {
         const val DEFAULT_FONT_SIZE_SP = 18f
         const val AVERAGE_CHAR_WIDTH_RATIO = 0.5f
+        val FIXED_EXTENSIONS = setOf("pdf", "djvu", "djv")
     }
 }

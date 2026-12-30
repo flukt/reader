@@ -1,16 +1,24 @@
 package dev.reader.app.di
 
+import android.content.Context
+import android.net.Uri
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.reader.app.catalog.GoCatalogBackend
+import dev.reader.app.loader.ContentUriCache
 import dev.reader.app.loader.FileBookDocumentLoader
 import dev.reader.bookio.api.loader.BookDocumentLoader
 import dev.reader.bookio.api.parser.ParserRegistry
+import dev.reader.bookio.api.render.CompositeFixedLayoutRendererFactory
+import dev.reader.bookio.api.render.FixedLayoutRendererFactory
+import dev.reader.bookio.djvu.DjvuFixedLayoutRendererFactory
 import dev.reader.bookio.epub.EpubParser
 import dev.reader.bookio.fb2.Fb2Parser
+import dev.reader.bookio.pdf.PdfFixedLayoutRendererFactory
 import dev.reader.core.data.download.WorkManagerDownloadManager
 import dev.reader.core.data.repo.BookRepositoryImpl
 import dev.reader.core.data.settings.DataStoreSettingsRepository
@@ -56,8 +64,30 @@ object AppProvidersModule {
 
     @Provides
     @Singleton
-    fun bookDocumentLoader(registry: ParserRegistry): BookDocumentLoader =
-        FileBookDocumentLoader(registry)
+    fun contentUriCache(@ApplicationContext context: Context): ContentUriCache =
+        ContentUriCache(context.cacheDir) { uri ->
+            context.contentResolver.openInputStream(Uri.parse(uri))
+                ?: throw IllegalStateException("Не удалось открыть книгу по URI: $uri")
+        }
+
+    @Provides
+    @Singleton
+    fun bookDocumentLoader(registry: ParserRegistry, contentUriCache: ContentUriCache): BookDocumentLoader =
+        FileBookDocumentLoader(registry, contentUriCache)
+
+    /**
+     * Фабрика рендереров фиксированных форматов: PDF — встроенный PdfRenderer;
+     * DJVU — заглушка с понятной ошибкой (DjVuLibre — GPL, решение отложено в ADR).
+     */
+    @Provides
+    @Singleton
+    fun fixedLayoutRendererFactory(@ApplicationContext context: Context): FixedLayoutRendererFactory =
+        CompositeFixedLayoutRendererFactory(
+            listOf(
+                PdfFixedLayoutRendererFactory(context),
+                DjvuFixedLayoutRendererFactory(),
+            ),
+        )
 
     @Provides
     @Singleton

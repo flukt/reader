@@ -7,14 +7,14 @@
 |---|------------|--------|-------------------|
 | 1 | Поддержка разных шрифтов из коробки | 🟡 | `core/designsystem/font/BundledFonts`, `scripts/fetch-fonts.sh` (PT Serif/Sans, Literata, Cormorant, Rubik, JetBrains Mono — OFL). Импорт своих шрифтов через SAF — TODO |
 | 2 | Поддержка разных тем | ✅ | `ReaderTheme`: light/dark/sepia/paper + персист в DataStore; тест `ReaderThemeIdTest` |
-| 3 | Формат EPUB | 🟡 | Парсер `bookio/epub` (container/OPF/spine/XHTML, сноски) + тесты на фикстурах; рендер страниц/картинок/CSS — TODO |
-| 4 | Формат FB2 | 🟡 | Парсер `bookio/fb2` (секции, абзацы, сноски, изображения) + тесты; таблицы — TODO |
-| 5 | Формат PDF | 🟡 | `bookio/pdf`: интерфейс + зависимость PdfiumAndroid; рендер — TODO |
-| 6 | Формат DJVU | ⬜ | `bookio/djvu`: интерфейс + заготовка JNI; DjVuLibre + CMake — TODO |
+| 3 | Формат EPUB | ✅ | Парсер `bookio/epub` (container/OPF/spine/XHTML, сноски) + рендер: картинки (байты ресурсов + размеры PNG/JPEG/GIF), таблицы, CSS-сабсет (text-align/font-size/bold/italic, ADR 0001); тесты на фикстурах. Кросс-файловые сноски и экзотический CSS — graceful degradation |
+| 4 | Формат FB2 | ✅ | Парсер `bookio/fb2` (секции, абзацы, сноски) + рендер: изображения (`<binary>` base64, data-URI, внешние файлы), таблицы (colspan/rowspan игнорируются); тесты на фикстурах |
+| 5 | Формат PDF | ✅ | `bookio/pdf`: рендер на встроенном `android.graphics.pdf.PdfRenderer` (FilePath + SAF content-URI); путь «страница-изображение» в читалке. Ограничение: зашифрованные паролем PDF — понятная ошибка |
+| 6 | Формат DJVU | ⬜ | `bookio/djvu`: интерфейс + заготовка JNI; DjVuLibre — GPL v2+ (не LGPL!), ждёт решения по лицензии в ADR; сейчас — понятная ошибка при открытии |
 | 7 | Всплывающие подсказки по тапу на сноску (без перехода в конец книги) | 🟡 | Механика готова: `Span.footnoteId` → `TapResolver` → `FootnotePopup` (Dialog); тесты `TapResolverTest`, `ReaderViewModelTest`. Точный hit-testing по метрикам StaticLayout — TODO (сейчас аппроксимация) |
 | 8 | Библиотека: поиск | ✅ | `LibraryViewModel.onSearchChange` + доменная фильтрация; тесты |
 | 9 | Библиотека: сортировка по авторам | ✅ | `SortOrder.AUTHOR_ASC/DESC` (+ по названию/дате); тесты `LibrarySortingTest`, `LibraryViewModelTest` |
-| 10 | Добавление книг из внешних источников | 🟡 | SAF-импорт (`ImportBookUseCase`) + тесты; извлечение метаданных из файла — TODO |
+| 10 | Добавление книг из внешних источников | 🟡 | SAF-импорт (`ImportBookUseCase`) + открытие импортированных книг (кэш-копия content-URI → файл, `ContentUriCache`); тесты; извлечение метаданных из файла — TODO |
 | 11 | Поиск по базам flibusta.site / z-library.sk / libgen.gl | ✅ | Go-адаптеры + httpclient + bind-тесты на фикстурах реальных страниц (`catalog-go/internal/*/testdata/`): flibusta/libgen.gl сверены с живым сайтом (30.12.2026), z-library — по Wayback-снапшотам + детект WAF DiamWall (живая проверка отложена) |
 | 12 | Добавить автора/книгу из каталога в библиотеку и скачать | ✅ | `AddCatalogBookUseCase` + `DownloadWorker`/`DownloadCoordinator`/`BookDownloader` (core:data): resume через Range/.part, распаковка однофайлового zip (fb2 от flibusta), прогресс через WorkManager, перерешение ссылки при HTML-ответе; тесты на MockWebServer. Отображение статуса загрузки в UI библиотеки — следующий шаг |
 | 13 | Подключаемая читалка на локальной LLM | 🟡 | `LlmProvider`/фабрики, RemoteLlmProvider (SSE) с тестами; LocalLlamaProvider — скелет, llama.cpp JNI — TODO |
@@ -27,7 +27,8 @@
 
 1. ✅ Уточнить селекторы скрейперов по реальным страницам каталогов (+ фикстуры).
 2. ✅ DownloadWorker: реальная загрузка (OkHttp, resume, прогресс, обновление Book.location).
-3. PDF-рендер (PdfiumCore) и DJVU (JNI DjVuLibre + CMake).
+3. ✅ PDF-рендер (встроенный PdfRenderer; PdfiumAndroid отклонён — см. ARCHITECTURE.md).
+   DJVU отложен: DjVuLibre — GPL v2+, нужно решение по лицензии (ADR) + JNI-слой.
 4. llama.cpp JNI для LocalLlamaProvider (externalNativeBuild).
 5. Точный hit-testing сносок по метрикам StaticLayout; разрыв блоков по словам.
 6. Извлечение метаданных при импорте (название/авторы из OPF/FB2).

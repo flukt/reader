@@ -18,7 +18,6 @@ serializationJson = "1.7.3"
 junit = "4.13.2"
 turbine = "1.1.0"
 kover = "0.8.2"
-pdfium = "1.9.0"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activityCompose" }
@@ -56,9 +55,6 @@ jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 
 junit = { module = "junit:junit", version.ref = "junit" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
-
-# Не подключён: JitPack собирает артефакт по запросу; включим на этапе реализации PDF-рендеринга.
-pdfium-android = { module = "com.github.barteksc:pdfium-android", version.ref = "pdfium" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
