@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Тема задаётся только для старта Activity; дальше всё рисует Compose (ReaderTheme). -->
+    <style name="Theme.Reader" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>

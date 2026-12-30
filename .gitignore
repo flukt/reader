@@ -1,0 +1,24 @@
+# Gradle / Android
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Сгенерированный gomobile AAR (собирается таском :app:gomobileBind)
+app/libs/*.aar
+
+# Скачанные шрифты (восстанавливаются scripts/fetch-fonts.sh)
+core/designsystem/src/main/res/font/*.ttf
+core/designsystem/src/main/res/font/*.otf
+
+# Go
+catalog-go/coverage.out
+catalog-go/vendor/
+
+# OS
+.DS_Store

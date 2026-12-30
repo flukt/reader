@@ -1,0 +1,82 @@
+# AGENTS.md — инструкции для агентов-разработчиков
+
+Проект: **Reader** — Android-читалка (Kotlin + Compose) с Go-слоем поиска по каталогам.
+Читай этот файл перед любой правкой кода. Архитектура: `docs/ARCHITECTURE.md`,
+решения и их обоснования: `docs/adr/`, чек-лист требований: `docs/REQUIREMENTS.md`.
+
+## Карта модулей
+
+```
+app                  — оболочка: Hilt DI, навигация, флейворы lite/full, таск :app:gomobileBind
+core/domain          — ЧИСТЫЙ Kotlin: модели, интерфейсы репозиториев, use cases. Без Android!
+core/data            — Room, DataStore, WorkManager (реализации доменных интерфейсов)
+core/designsystem    — темы (light/dark/sepia/paper), шрифты, типографика
+feature/library      — экран библиотеки (поиск, сортировка, SAF-импорт)
+feature/reader       — пагинация (PaginationEngine), тап-резолвинг (TapResolver), попап сносок
+feature/catalog      — UI поиска по каталогам
+feature/assistant    — UI ИИ-ассистента
+bookio/api           — DocumentModel, BookParser, FixedLayoutRenderer, BookDocumentLoader
+bookio/epub|fb2      — парсеры рефлоу-форматов (Jsoup)
+bookio/pdf|djvu      — рендереры фиксированных форматов (скелеты, JNI — этап реализации)
+catalog-go           — Go-модуль: скрейперы flibusta/zlibrary/libgen + пакет bind (gomobile)
+ai/api               — LlmProvider/LlmProviderFactory, RemoteLlmProvider (OpenAI-compatible SSE)
+ai/local-llama       — LocalLlamaProvider (llama.cpp JNI; подключается ТОЛЬКО во флейвор full)
+```
+
+## Команды
+
+```sh
+# Сборка (lite по умолчанию)
+./gradlew assembleDebug
+./gradlew assembleFullDebug
+
+# Тесты
+./gradlew testDebugUnitTest            # Kotlin unit-тесты всех модулей
+cd catalog-go && go test ./...         # Go-тесты
+cd catalog-go && go vet ./...          # линтер Go
+
+# Docker (рекомендуется: JDK+Go+Android SDK внутри)
+make docker-build
+make docker-test
+
+# Шрифты из коробки
+./scripts/fetch-fonts.sh
+```
+
+Локальная сборка требует JDK 17, Android SDK (ANDROID_HOME), Go и gomobile
+(`go install golang.org/x/mobile/cmd/gomobile@latest && gomobile init`).
+Таск `:app:gomobileBind` собирает AAR каталогов в `app/libs/reader-catalog.aar`.
+
+## Конвенции
+
+- Пакеты: `dev.reader.<модуль>`; namespace Android-модулей совпадают с пакетами.
+- UI только на Compose (Material 3); экраны — `@Composable` функции + ViewModel (MVVM, StateFlow).
+- Доменный слой (`core/domain`) не имеет Android-зависимостей — сохраняй это.
+- Go-код: только stdlib + `golang.org/x/net/html` (gomobile не поддерживает cgo).
+- Скрипты и комментарии в коде — на русском; идентификаторы — на английском.
+- Минимальный SDK 26, compileSdk/targetSdk 35, Java/Kotlin target 17.
+
+## Правила для кода
+
+1. **Тесты обязательны.** Любая нетривиальная логика покрыта unit-тестами:
+   Kotlin — JUnit4 + Turbine + coroutines-test (фейки вместо моков, где возможно);
+   Go — table-driven тесты с httptest и HTML-фикстурами. Гейт покрытия — Kover.
+2. **Лёгкость lite-сборки.** Не добавляй в `app` (main source set) зависимостей от
+   `ai/local-llama` и JNI-кода: он доступен только через `fullImplementation`
+   и flavor-специфичные source sets (`app/src/lite`, `app/src/full`).
+3. **Память ИИ.** Провайдер LLM создаётся только при `aiEnabled=true`; конструктор
+   провайдера не должен грузить native-библиотеку (только `load()`).
+4. **Сноски — попап, не переход.** Тап по span со `footnoteId` открывает
+   `FootnotePopup`; не меняй это поведение на навигацию.
+5. **Лицензии.** Разрешены: Apache 2.0, MIT, BSD, LGPL (динамическая линковка), OFL.
+   AGPL-код (например, MuPDF) — запрещён без отдельного решения в ADR.
+6. Селекторы скрейперов каталогов помечены TODO «уточнить по фикстурам реальных
+   страниц» — не выдавливай их «улучшениями» без проверки на живых сайтах.
+
+## Ревью-чеклист (для агента reviewer)
+
+- Границы модулей соблюдены (domain чист, features не зависят друг от друга).
+- Нет утечек памяти ИИ при выключенном флаге; lite-сборка без JNI.
+- Тесты есть и они детерминированные (никаких `Thread.sleep` в тестах).
+- Лицензии зависимостей допустимы.
+- Ошибки каталогов/сети обрабатываются и показываются пользователю, а не роняют приложение.

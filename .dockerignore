@@ -1,0 +1,14 @@
+.git
+.gradle
+build
+*/build
+*/*/build
+.idea
+*.iml
+.kotlin
+local.properties
+app/libs/*.aar
+core/designsystem/src/main/res/font/*.ttf
+catalog-go/coverage.out
+catalog-go/vendor
+.DS_Store

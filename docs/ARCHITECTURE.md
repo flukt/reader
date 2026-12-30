@@ -1,0 +1,102 @@
+# Архитектура Reader
+
+Android-читалка: Kotlin + Compose (MVVM), Go-слой поиска по каталогам через gomobile,
+опциональный ИИ-ассистент на локальной LLM. Ключевые решения зафиксированы в ADR:
+
+- [ADR 0001 — собственный движок рендеринга EPUB/FB2](adr/0001-rendering-engine.md)
+- [ADR 0002 — интеграция Go через gomobile bind](adr/0002-go-integration.md)
+- [ADR 0003 — LLM: локальная + удалённая, ленивая загрузка](adr/0003-llm-integration.md)
+
+## Слои и зависимости
+
+```
+            ┌────────────────────────── app (Hilt, навигация, флейворы) ──────────────────────────┐
+            │                                                                                      │
+   feature:library  feature:reader  feature:catalog  feature:assistant                            │
+            │               │               │               │                                     │
+            └───────┬───────┴───────┬───────┴───────┬───────┘                                     │
+                    ▼               ▼               ▼                                             │
+              core:domain ◄── core:data      bookio:api ◄── bookio:{epub,fb2,pdf,djvu}            │
+                    ▲               ▲                                          ai:api ◄── ai:local-llama (full)
+                    │               │                                                     ▲
+              catalog-go (Go) ── app/catalog/GoCatalogBackend ──────────────────────────────┘
+```
+
+Правила зависимостей:
+
+- `core/domain` — чистый Kotlin JVM: модели, интерфейсы репозиториев, use cases. Никак не зависит от Android.
+- `feature/*` зависят от `core/domain` (и `bookio/api` / `ai/api` — точечно), не зависят друг от друга.
+- Реализации (`core/data`, `app`) привязывают интерфейсы через Hilt (`@Binds` в `app/di`).
+- `catalog-go` — отдельный Go-модуль; Kotlin-сторона видит его только через интерфейс
+  `CatalogRepository` и адаптер `GoCatalogBackend` (app).
+
+## Рендеринг книг
+
+Два пути рендера, объединённые экраном читалки:
+
+1. **Рефлоу (EPUB, FB2)** — парсер (`bookio/*`) приводит формат к нейтральной модели
+   `BookDocument` (главы → блоки → span'ы). `PaginationEngine` (feature/reader) раскладывает
+   блоки по страницам через `TextMeasurer` (в проде — `StaticLayout`; в тестах — фейк).
+   Тап резолвится `TapResolver`'ом в span; span со `footnoteId` открывает `FootnotePopup`
+   (требование: сноска — всплывающая подсказка, а не переход в конец книги).
+2. **Фиксированные форматы (PDF, DJVU)** — `FixedLayoutRenderer` постранично рендерит
+   bitmap'ы (Pdfium / DjVuLibre JNI). На скелете — заглушки с понятными ошибками;
+   UI-путь «страница-изображение» описан здесь как целевой и реализуется следом.
+
+Шрифты и темы — в `core/designsystem`: `ReaderTheme` (light/dark/sepia/paper),
+`BundledFonts` (OFL-шрифты из res/font, скачиваются `scripts/fetch-fonts.sh`,
+мягкий откат на системный шрифт) + импорт пользовательских шрифтов через SAF (TODO).
+
+## Каталог (Go-слой)
+
+`catalog-go` — чистый Go (stdlib + `golang.org/x/net/html`, без cgo):
+
+- `internal/registry` — реестр адаптеров (`Adapter`: ID, DisplayName, DefaultBaseURL,
+  Search, DownloadLinks) и переопределение базовых URL (зеркала меняют домены).
+- `internal/{flibusta,zlibrary,libgen}` — адаптеры сайтов; парсинг HTML через x/net/html.
+- `internal/httpclient` — клиент с браузерным UA, ретраями на 5xx/429 и throttling по хостам.
+- `bind` — экспортируемый API для gomobile: `Sources()`, `Configure()`, `Search()`,
+  `DownloadLinks()` возвращают **JSON-строки** (устойчиво к маппингу типов gomobile).
+
+Kotlin-сторона: `GoCatalogBackend` (app) вызывает `Bind.*` на `Dispatchers.IO` и маппит
+JSON в доменные модели. UI (`feature/catalog`) работает только с интерфейсом `CatalogRepository`.
+
+Добавление книги: `AddCatalogBookUseCase` (domain) получает ссылки скачивания,
+создаёт `Book` (location=null до завершения загрузки) и ставит задачу в `DownloadManager`
+(WorkManager; реальная загрузка с resume — TODO).
+
+## ИИ-ассистент
+
+- `ai/api`: интерфейс `LlmProvider` (load/unload/complete-стриминг), `LlmProviderFactory`,
+  `RemoteLlmProvider` (OpenAI-compatible SSE: Ollama/LM Studio/llama-server).
+- `ai/local-llama`: `LocalLlamaProvider` (llama.cpp JNI; native-слой — этап реализации).
+  Модуль подключается **только** во флейвор `full` (`fullImplementation`).
+- Флейворы: `lite` (по умолчанию) — без нативного кода ИИ вовсе; `full` — с ним.
+  Выбор провайдера — flavor-специфичные Hilt-модули (`app/src/lite`, `app/src/full`).
+
+**Требование памяти**: провайдер создаётся только при `aiEnabled=true`; конструктор
+не трогает native; модель грузится в `load()` и освобождается в `unload()`.
+`AssistantViewModel` при выключении флага вызывает `unload()`.
+
+## Данные
+
+- Room (`core/data`): таблица books (авторы — JSON-массив; FTS/нормализация — TODO).
+  Фильтрация/сортировка библиотеки — чистые функции домена (`LibrarySorting.kt`),
+  покрытые тестами без эмулятора.
+- DataStore: настройки (тема, шрифт, масштаб, флаги ИИ).
+- SAF-импорт: файлы внешних источников → `ImportBookUseCase` (локация = URI/путь).
+
+## Тесты
+
+- Kotlin unit-тесты: домен (сортировка, use cases), парсеры (фикстуры EPUB/FB2 в коде тестов),
+  ViewModel'ы (фейки репозиториев + Turbine/coroutines-test), провайдеры LLM (MockWebServer).
+- Go: table-driven тесты адаптеров на HTML-фикстурах, httpclient (httptest: ретраи, UA, throttling),
+  end-to-end bind-тесты через httptest + Configure(override URL).
+- Гейт покрытия: Kover (`koverVerify` в Docker-стадии `test`).
+- UI-тесты (Compose) и instrumented-тесты Room — TODO этапа реализации (нужен эмулятор).
+
+## Сборка
+
+Multi-stage Dockerfile: тулчейн (JDK 17 + Go + Android SDK/NDK) → кэш зависимостей →
+сборка APK (включая `gomobile bind`) → тесты с гейтом покрытия → артефакты.
+См. `Makefile` и `AGENTS.md`.
