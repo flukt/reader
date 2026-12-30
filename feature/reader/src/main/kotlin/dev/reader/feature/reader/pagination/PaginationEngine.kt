@@ -4,6 +4,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.Chapter
+import dev.reader.bookio.api.model.plainText
 import kotlin.math.max
 
 /** Измерение текста: сколько строк займёт текст при данной ширине и размере шрифта (px). */
