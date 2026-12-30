@@ -145,6 +145,15 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun `translation language round-trip with ru default`() = runTest {
+        val vm = newViewModel()
+        assertEquals("ru", vm.uiState.value.settings.translationTargetLanguage)
+
+        vm.onTranslationLanguageChange("en")
+        assertEquals("en", vm.uiState.value.settings.translationTargetLanguage)
+    }
+
+    @Test
     fun `sources failure surfaces as error without crash`() = runTest {
         val vm = newViewModel(sourcesFailure = IllegalStateException("Go-слой недоступен"))
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -230,6 +231,7 @@ fun ReaderScreen(
                     onAddNote = {
                         viewModel.selectedText()?.let { noteDraftQuote = it }
                     },
+                    onTranslate = { viewModel.translateSelection() },
                 )
             }
         }
@@ -268,6 +270,19 @@ fun ReaderScreen(
                     noteDraftQuote = null
                 },
                 onDismiss = { noteDraftQuote = null },
+            )
+        }
+
+        state.translation?.let { translation ->
+            val clipboard = LocalClipboardManager.current
+            TranslationDialog(
+                state = translation,
+                onCopy = {
+                    if (translation.translatedText.isNotBlank()) {
+                        clipboard.setText(AnnotatedString(translation.translatedText))
+                    }
+                },
+                onDismiss = viewModel::dismissTranslation,
             )
         }
     }
@@ -435,6 +450,56 @@ private fun NoteDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Отмена") }
+        },
+    )
+}
+
+/**
+ * Диалог перевода: исходный текст (цитата) и результат стриминга LLM.
+ * Ошибка показывается внутри диалога; копирование — только готового перевода.
+ */
+@Composable
+private fun TranslationDialog(
+    state: TranslationState,
+    onCopy: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Перевод") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = "«${state.sourceText}»",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontStyle = FontStyle.Italic,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                val error = state.error
+                if (error != null) {
+                    Text(text = error, color = MaterialTheme.colorScheme.error)
+                } else {
+                    Text(
+                        text = state.translatedText.ifEmpty { "…" },
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    if (state.isGenerating) {
+                        Spacer(Modifier.height(8.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Row {
+                if (state.translatedText.isNotBlank()) {
+                    TextButton(onClick = onCopy) { Text("Копировать") }
+                }
+                TextButton(onClick = onDismiss) { Text("Закрыть") }
+            }
         },
     )
 }

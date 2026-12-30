@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.reader.ai.api.LlmProvider
+import dev.reader.ai.api.LlmProviderFactory
+import dev.reader.ai.api.LlmRequest
 import dev.reader.bookio.api.loader.BookDocumentLoader
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.BookDocument
@@ -15,6 +18,7 @@ import dev.reader.bookio.api.source.BookSource
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
 import dev.reader.core.domain.model.Note
+import dev.reader.core.domain.model.ReaderSettings
 import dev.reader.feature.reader.pagination.BlockPoint
 import dev.reader.feature.reader.pagination.Page
 import dev.reader.feature.reader.pagination.PageConfig
@@ -54,6 +58,25 @@ data class FootnotePopupState(
     val anchorText: String,
 )
 
+/** Состояние перевода выделенного текста (text-to-text через LLM). */
+data class TranslationState(
+    val sourceText: String,
+    val translatedText: String = "",
+    val isGenerating: Boolean = false,
+    val error: String? = null,
+)
+
+/**
+ * Промпт перевода: исходный язык определяется моделью по контексту, целевой — из настроек.
+ * Чистая функция (тестируется без Android).
+ */
+internal fun translationPrompt(sourceText: String, targetLanguage: String): String = buildString {
+    append("Определи язык текста по контексту и переведи его на язык с кодом «")
+    append(targetLanguage)
+    append("». Верни только перевод, без пояснений и кавычек.\n\nТекст:\n")
+    append(sourceText)
+}
+
 data class ReaderUiState(
     val isLoading: Boolean = false,
     val bookTitle: String = "",
@@ -71,6 +94,8 @@ data class ReaderUiState(
     val aiEnabled: Boolean = false,
     /** Заметки открытой книги (новые сверху). */
     val notes: List<Note> = emptyList(),
+    /** Перевод выделенного текста (показывается при активном запросе). */
+    val translation: TranslationState? = null,
     val error: String? = null,
 )
 
@@ -80,6 +105,7 @@ class ReaderViewModel @Inject constructor(
     private val noteRepository: NoteRepository,
     private val documentLoader: BookDocumentLoader,
     private val fixedLayoutRendererFactory: FixedLayoutRendererFactory,
+    private val llmProviderFactory: LlmProviderFactory,
     paginationEngineFactory: PaginationEngineFactory,
     tapResolverFactory: TapResolverFactory,
     private val typefaceProvider: BookTypefaceProvider,
@@ -95,6 +121,11 @@ class ReaderViewModel @Inject constructor(
     private var fixedRenderer: FixedLayoutRenderer? = null
     private var currentBookId: String? = null
     private var notesJob: Job? = null
+
+    // LLM-провайдер для перевода: создаётся лениво при первом переводе; при выключении
+    // ИИ выгружается (контракт памяти ai/api). Текущие настройки — для промпта и флага.
+    private var provider: LlmProvider? = null
+    private var currentSettings = ReaderSettings()
 
     // Типографика из настроек: шрифт текста и масштаб. Движок/резолвер пересоздаются
     // при смене шрифта (измеритель должен совпадать со шрифтом рендера — ADR 0001).
@@ -121,7 +152,15 @@ class ReaderViewModel @Inject constructor(
                     fontScale = settings.fontScale
                     typographyChanged = true
                 }
+                currentSettings = settings
                 _uiState.update { it.copy(aiEnabled = settings.aiEnabled) }
+                if (!settings.aiEnabled) {
+                    // ИИ выключен — гарантированно освобождаем память (контракт ai/api).
+                    provider?.let { active ->
+                        provider = null
+                        runCatching { active.unload() }
+                    }
+                }
                 if (typographyChanged) rebuildConfigAndRepaginate()
             }
         }
@@ -199,6 +238,62 @@ class ReaderViewModel @Inject constructor(
 
     fun deleteNote(id: String) {
         viewModelScope.launch { noteRepository.delete(id) }
+    }
+
+    // ---------- перевод выделенного текста (text-to-text) ----------
+
+    /**
+     * Перевод выделенного текста через LLM: исходный язык определяется моделью по контексту,
+     * целевой — из настроек. Стриминг результата в [ReaderUiState.translation].
+     */
+    fun translateSelection() {
+        val source = selectedText() ?: return
+        if (!currentSettings.aiEnabled) {
+            _uiState.update {
+                it.copy(translation = TranslationState(source, error = "ИИ выключен. Включите его в настройках."))
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                translation = TranslationState(source, isGenerating = true),
+                selection = null, // оверлей выделения закрывается — открыт диалог перевода
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val active = provider ?: llmProviderFactory.createIfEnabled(currentSettings)?.also {
+                    provider = it
+                }
+                if (active == null) {
+                    _uiState.update {
+                        it.copy(translation = it.translation?.copy(isGenerating = false, error = "Провайдер ИИ недоступен"))
+                    }
+                    return@launch
+                }
+                active.load() // ленивая загрузка: модель попадает в память только здесь
+                active.complete(
+                    LlmRequest(
+                        prompt = translationPrompt(source, currentSettings.translationTargetLanguage),
+                        maxTokens = 1024,
+                    ),
+                ).collect { token ->
+                    _uiState.update { state ->
+                        val current = state.translation ?: return@update state
+                        state.copy(translation = current.copy(translatedText = current.translatedText + token))
+                    }
+                }
+                _uiState.update { it.copy(translation = it.translation?.copy(isGenerating = false)) }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(translation = it.translation?.copy(isGenerating = false, error = e.message ?: "Ошибка перевода"))
+                }
+            }
+        }
+    }
+
+    fun dismissTranslation() {
+        _uiState.update { it.copy(translation = null) }
     }
 
     /** Вызывается экраном после измерения геометрии (размер и плотность экрана). */

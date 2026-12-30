@@ -12,6 +12,8 @@ data class ReaderSettings(
     val aiLocalModelPath: String? = null,
     /** Базовый URL OpenAI-совместимого эндпоинта (Ollama/LM Studio). */
     val aiRemoteBaseUrl: String? = null,
+    /** Целевой язык перевода (text-to-text); исходный определяет LLM по контексту. */
+    val translationTargetLanguage: String = "ru",
     /**
      * Переопределения базовых URL источников каталогов: sourceId -> URL.
      * Пустая строка — сброс к значению по умолчанию источника.

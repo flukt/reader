@@ -93,6 +93,11 @@ class SettingsViewModel @Inject constructor(
         updateSettings { it.copy(aiRemoteBaseUrl = trimmed.ifEmpty { null }) }
     }
 
+    /** Целевой язык перевода (text-to-text); исходный определяет LLM по контексту. */
+    fun onTranslationLanguageChange(languageCode: String) {
+        updateSettings { it.copy(translationTargetLanguage = languageCode) }
+    }
+
     private fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) {
         viewModelScope.launch { settingsRepository.update(transform) }
     }

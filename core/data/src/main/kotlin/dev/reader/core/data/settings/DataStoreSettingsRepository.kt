@@ -22,6 +22,7 @@ private val FONT_SCALE_KEY = floatPreferencesKey("font_scale")
 private val AI_ENABLED_KEY = booleanPreferencesKey("ai_enabled")
 private val AI_LOCAL_MODEL_PATH_KEY = stringPreferencesKey("ai_local_model_path")
 private val AI_REMOTE_BASE_URL_KEY = stringPreferencesKey("ai_remote_base_url")
+private val TRANSLATION_TARGET_LANGUAGE_KEY = stringPreferencesKey("translation_target_language")
 private val CATALOG_BASE_URLS_KEY = stringPreferencesKey("catalog_base_urls")
 
 /** Сериализация overrides URL каталогов: DataStore не имеет map-ключей — храним JSON. */
@@ -41,6 +42,7 @@ private fun Preferences.toSettings(): ReaderSettings = ReaderSettings(
     aiEnabled = this[AI_ENABLED_KEY] ?: false,
     aiLocalModelPath = this[AI_LOCAL_MODEL_PATH_KEY],
     aiRemoteBaseUrl = this[AI_REMOTE_BASE_URL_KEY],
+    translationTargetLanguage = this[TRANSLATION_TARGET_LANGUAGE_KEY] ?: "ru",
     catalogBaseUrls = parseCatalogBaseUrls(this[CATALOG_BASE_URLS_KEY]),
 )
 
@@ -71,6 +73,7 @@ class DataStoreSettingsRepository @Inject constructor(
             } else {
                 prefs.remove(AI_REMOTE_BASE_URL_KEY)
             }
+            prefs[TRANSLATION_TARGET_LANGUAGE_KEY] = updated.translationTargetLanguage
             val baseUrls = updated.catalogBaseUrls
             if (baseUrls.isNotEmpty()) {
                 prefs[CATALOG_BASE_URLS_KEY] = Json.encodeToString(catalogUrlsSerializer, baseUrls)

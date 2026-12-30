@@ -35,6 +35,7 @@ dependencies {
     implementation(project(":core:domain"))
     implementation(project(":core:designsystem"))
     implementation(project(":bookio:api"))
+    implementation(project(":ai:api"))
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

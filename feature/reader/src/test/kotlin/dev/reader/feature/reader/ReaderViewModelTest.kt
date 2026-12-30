@@ -2,6 +2,9 @@ package dev.reader.feature.reader
 
 import android.graphics.Bitmap
 import android.graphics.Typeface
+import dev.reader.ai.api.LlmProvider
+import dev.reader.ai.api.LlmProviderFactory
+import dev.reader.ai.api.LlmRequest
 import dev.reader.bookio.api.loader.BookDocumentLoader
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.BookDocument
@@ -27,6 +30,7 @@ import dev.reader.feature.reader.pagination.TextSelection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -157,6 +161,43 @@ class ReaderViewModelTest {
         }
     }
 
+    /** Фейк LLM-провайдера: стримит заданные токены; считает load/unload. */
+    private class FakeLlmProvider(
+        private val tokens: List<String> = listOf("Hello", " world"),
+        private val failWith: Exception? = null,
+    ) : LlmProvider {
+        override val id: String = "fake"
+        override var isLoaded: Boolean = false
+            private set
+        var loadCount = 0
+        var unloadCount = 0
+        var lastPrompt: String? = null
+
+        override suspend fun load() {
+            loadCount++
+            isLoaded = true
+        }
+
+        override suspend fun unload() {
+            unloadCount++
+            isLoaded = false
+        }
+
+        override fun complete(request: LlmRequest): Flow<String> = flow {
+            failWith?.let { throw it }
+            lastPrompt = request.prompt
+            tokens.forEach { emit(it) }
+        }
+    }
+
+    private class FakeLlmProviderFactory(private val provider: LlmProvider?) : LlmProviderFactory {
+        var createCalls = 0
+        override fun createIfEnabled(settings: ReaderSettings): LlmProvider? {
+            createCalls++
+            return if (settings.aiEnabled) provider else null
+        }
+    }
+
     /** Провайдер typeface: запоминает запрошенные id шрифтов. */
     private class RecordingTypefaceProvider : BookTypefaceProvider {
         val requested = mutableListOf<String>()
@@ -198,11 +239,13 @@ class ReaderViewModelTest {
         settingsRepo: SettingsRepository = FakeSettingsRepository(),
         typefaceProvider: BookTypefaceProvider = RecordingTypefaceProvider(),
         onEngineCreated: () -> Unit = {},
+        llmFactory: LlmProviderFactory = FakeLlmProviderFactory(null),
     ): ReaderViewModel = ReaderViewModel(
         bookRepository = repo,
         noteRepository = noteRepository,
         documentLoader = FakeLoader(doc),
         fixedLayoutRendererFactory = factory,
+        llmProviderFactory = llmFactory,
         paginationEngineFactory = { _ ->
             onEngineCreated()
             PaginationEngine(measurer)
@@ -619,5 +662,91 @@ class ReaderViewModelTest {
         viewModel.deleteNote(id)
 
         assertTrue(viewModel.uiState.value.notes.isEmpty())
+    }
+
+    // ---------- перевод выделенного текста (этап 8) ----------
+
+    @Test
+    fun `translation streams result into state`() = runTest {
+        val provider = FakeLlmProvider(tokens = listOf("Hello", " world"))
+        val vm = newViewModel(
+            FakeBookRepository(listOf(book)),
+            settingsRepo = FakeSettingsRepository(ReaderSettings(aiEnabled = true)),
+            llmFactory = FakeLlmProviderFactory(provider),
+        )
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+
+        vm.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f) // «Текст»
+        vm.translateSelection()
+
+        val translation = vm.uiState.value.translation
+        assertNotNull("ожидался диалог перевода", translation)
+        assertEquals("Текст", translation!!.sourceText)
+        assertEquals("Hello world", translation.translatedText)
+        assertFalse(translation.isGenerating)
+        assertNull(translation.error)
+        assertNull("оверлей выделения закрывается", vm.uiState.value.selection)
+        assertTrue("промпт должен содержать исходный текст", provider.lastPrompt!!.contains("Текст"))
+    }
+
+    @Test
+    fun `translation with ai disabled shows error`() = runTest {
+        openBookWithGeometry() // дефолт: aiEnabled=false
+        viewModel.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f)
+
+        viewModel.translateSelection()
+
+        val translation = viewModel.uiState.value.translation
+        assertNotNull(translation)
+        assertEquals("Текст", translation!!.sourceText)
+        assertNotNull("ожидалась ошибка выключенного ИИ", translation.error)
+    }
+
+    @Test
+    fun `provider unloaded when ai disabled`() = runTest {
+        val provider = FakeLlmProvider()
+        val settingsRepo = FakeSettingsRepository(ReaderSettings(aiEnabled = true))
+        val vm = newViewModel(
+            FakeBookRepository(listOf(book)),
+            settingsRepo = settingsRepo,
+            llmFactory = FakeLlmProviderFactory(provider),
+        )
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        vm.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f)
+        vm.translateSelection()
+        assertEquals(1, provider.loadCount)
+
+        settingsRepo.update { it.copy(aiEnabled = false) }
+
+        assertEquals("провайдер должен выгружаться при выключении ИИ", 1, provider.unloadCount)
+    }
+
+    @Test
+    fun `translation failure surfaces error in state`() = runTest {
+        val provider = FakeLlmProvider(failWith = RuntimeException("эндпоинт недоступен"))
+        val vm = newViewModel(
+            FakeBookRepository(listOf(book)),
+            settingsRepo = FakeSettingsRepository(ReaderSettings(aiEnabled = true)),
+            llmFactory = FakeLlmProviderFactory(provider),
+        )
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        vm.onTextLongPress(placedIndex = 0, xPx = 27f, yPx = 5f)
+
+        vm.translateSelection()
+
+        val translation = vm.uiState.value.translation
+        assertNotNull(translation)
+        assertFalse(translation!!.isGenerating)
+        assertEquals("эндпоинт недоступен", translation.error)
+    }
+
+    @Test
+    fun `translation prompt contains source and target language`() {
+        val prompt = translationPrompt("Hello world", "ru")
+        assertTrue(prompt.contains("Hello world"))
+        assertTrue(prompt.contains("ru"))
     }
 }

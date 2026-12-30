@@ -89,8 +89,10 @@ fun SettingsScreen(
                 AiSection(
                     aiEnabled = state.settings.aiEnabled,
                     remoteBaseUrl = state.settings.aiRemoteBaseUrl.orEmpty(),
+                    translationTargetLanguage = state.settings.translationTargetLanguage,
                     onAiEnabledChange = viewModel::onAiEnabledChange,
                     onRemoteBaseUrlChange = viewModel::onAiRemoteBaseUrlChange,
+                    onTranslationLanguageChange = viewModel::onTranslationLanguageChange,
                 )
             }
             Spacer(Modifier.height(24.dp))
@@ -283,12 +285,24 @@ private fun CatalogSourceItem(
 
 // ---------- секция «ИИ» (флейвор full) ----------
 
+/** Языки перевода: код (для LLM-промпта) — отображаемое имя. */
+private val TranslationLanguages = listOf(
+    "ru" to "Русский",
+    "en" to "English",
+    "de" to "Deutsch",
+    "fr" to "Français",
+    "es" to "Español",
+    "zh" to "中文",
+)
+
 @Composable
 private fun AiSection(
     aiEnabled: Boolean,
     remoteBaseUrl: String,
+    translationTargetLanguage: String,
     onAiEnabledChange: (Boolean) -> Unit,
     onRemoteBaseUrlChange: (String) -> Unit,
+    onTranslationLanguageChange: (String) -> Unit,
 ) {
     SectionTitle("ИИ")
 
@@ -315,4 +329,27 @@ private fun AiSection(
         label = { Text("URL OpenAI-совместимого эндпоинта (Ollama/LM Studio)") },
         placeholder = { Text("пусто — значение по умолчанию") },
     )
+
+    Spacer(Modifier.height(8.dp))
+
+    // Язык перевода: исходный язык определяет LLM по контексту выделенного текста.
+    var langMenuExpanded by remember { mutableStateOf(false) }
+    val currentLanguage = TranslationLanguages.firstOrNull { it.first == translationTargetLanguage }
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Язык перевода", modifier = Modifier.weight(1f))
+        TextButton(onClick = { langMenuExpanded = true }) {
+            Text(currentLanguage?.second ?: translationTargetLanguage, maxLines = 1)
+        }
+    }
+    DropdownMenu(expanded = langMenuExpanded, onDismissRequest = { langMenuExpanded = false }) {
+        TranslationLanguages.forEach { (code, name) ->
+            DropdownMenuItem(
+                text = { Text(name) },
+                onClick = {
+                    onTranslationLanguageChange(code)
+                    langMenuExpanded = false
+                },
+            )
+        }
+    }
 }

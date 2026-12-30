@@ -34,6 +34,7 @@ class DataStoreSettingsRepositoryTest {
             assertEquals("jetbrains_mono_nerd", settings.fontFamilyId) // основной шрифт по умолчанию
             assertEquals(1.0f, settings.fontScale)
             assertEquals(false, settings.aiEnabled)
+            assertEquals("ru", settings.translationTargetLanguage) // целевой язык перевода по умолчанию
             assertEquals(emptyMap<String, String>(), settings.catalogBaseUrls)
         }
     }
@@ -48,6 +49,7 @@ class DataStoreSettingsRepositoryTest {
                 fontScale = 1.25f,
                 aiEnabled = true,
                 aiRemoteBaseUrl = "http://localhost:11434/v1",
+                translationTargetLanguage = "en",
             )
         }
         repo.settings.test {
@@ -57,6 +59,7 @@ class DataStoreSettingsRepositoryTest {
             assertEquals(1.25f, settings.fontScale)
             assertEquals(true, settings.aiEnabled)
             assertEquals("http://localhost:11434/v1", settings.aiRemoteBaseUrl)
+            assertEquals("en", settings.translationTargetLanguage)
         }
     }
 
