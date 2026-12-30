@@ -25,11 +25,13 @@ import dev.reader.bookio.fb2.Fb2Parser
 import dev.reader.bookio.pdf.PdfFixedLayoutRendererFactory
 import dev.reader.core.data.download.WorkManagerDownloadManager
 import dev.reader.core.data.repo.BookRepositoryImpl
+import dev.reader.core.data.repo.NoteRepositoryImpl
 import dev.reader.core.data.settings.DataStoreSettingsRepository
 import dev.reader.core.domain.metadata.BookMetadataExtractor
 import dev.reader.core.domain.repo.BookRepository
 import dev.reader.core.domain.repo.CatalogRepository
 import dev.reader.core.domain.repo.DownloadManager
+import dev.reader.core.domain.repo.NoteRepository
 import dev.reader.core.domain.repo.SettingsRepository
 import dev.reader.core.domain.usecase.AddCatalogBookUseCase
 import dev.reader.core.domain.usecase.ImportBookUseCase
@@ -48,6 +50,9 @@ abstract class ReaderBindingsModule {
 
     @Binds
     abstract fun bindBookRepository(impl: BookRepositoryImpl): BookRepository
+
+    @Binds
+    abstract fun bindNoteRepository(impl: NoteRepositoryImpl): NoteRepository
 
     @Binds
     abstract fun bindSettingsRepository(impl: DataStoreSettingsRepository): SettingsRepository

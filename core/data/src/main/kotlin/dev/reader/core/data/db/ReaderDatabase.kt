@@ -2,12 +2,32 @@ package dev.reader.core.data.db
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [BookEntity::class], version = 1, exportSchema = true)
+@Database(entities = [BookEntity::class, NoteEntity::class], version = 2, exportSchema = true)
 abstract class ReaderDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
+    abstract fun noteDao(): NoteDao
 
     companion object {
         const val NAME = "reader.db"
+
+        /** v1 → v2: таблица заметок (SQL должен совпадать со схемой, экспортированной Room). */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `notes` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`bookId` TEXT NOT NULL, " +
+                        "`chapterIndex` INTEGER NOT NULL, " +
+                        "`quotedText` TEXT NOT NULL, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`createdAtEpochMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`id`))",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_notes_bookId` ON `notes` (`bookId`)")
+            }
+        }
     }
 }

@@ -13,8 +13,10 @@ import dev.reader.bookio.api.render.FixedLayoutRendererFactory
 import dev.reader.bookio.api.source.BookSource
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.core.domain.model.Note
 import dev.reader.core.domain.model.ReaderSettings
 import dev.reader.core.domain.repo.BookRepository
+import dev.reader.core.domain.repo.NoteRepository
 import dev.reader.core.domain.repo.SettingsRepository
 import dev.reader.feature.reader.pagination.BlockPoint
 import dev.reader.feature.reader.pagination.GridTextMeasurer
@@ -136,6 +138,25 @@ class ReaderViewModelTest {
         }
     }
 
+    /** Фейк-репозиторий заметок: список в StateFlow, add/delete мутируют его. */
+    private class FakeNoteRepository : NoteRepository {
+        val notes = mutableListOf<Note>()
+        private val state = MutableStateFlow<List<Note>>(emptyList())
+        val observedBooks = mutableListOf<String>()
+        override fun observeForBook(bookId: String): Flow<List<Note>> {
+            observedBooks += bookId
+            return state
+        }
+        override suspend fun add(note: Note) {
+            notes += note
+            state.value = notes.toList()
+        }
+        override suspend fun delete(id: String) {
+            notes.removeAll { it.id == id }
+            state.value = notes.toList()
+        }
+    }
+
     /** Провайдер typeface: запоминает запрошенные id шрифтов. */
     private class RecordingTypefaceProvider : BookTypefaceProvider {
         val requested = mutableListOf<String>()
@@ -151,6 +172,7 @@ class ReaderViewModelTest {
     }
 
     private lateinit var repository: FakeBookRepository
+    private lateinit var noteRepository: FakeNoteRepository
     private lateinit var viewModel: ReaderViewModel
 
     // Детерминированная сетка: 25 символов в строке (текст теста — в одну строку).
@@ -160,6 +182,7 @@ class ReaderViewModelTest {
     fun setup() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         repository = FakeBookRepository(listOf(book))
+        noteRepository = FakeNoteRepository()
         viewModel = newViewModel(repository)
     }
 
@@ -177,6 +200,7 @@ class ReaderViewModelTest {
         onEngineCreated: () -> Unit = {},
     ): ReaderViewModel = ReaderViewModel(
         bookRepository = repo,
+        noteRepository = noteRepository,
         documentLoader = FakeLoader(doc),
         fixedLayoutRendererFactory = factory,
         paginationEngineFactory = { _ ->
@@ -553,5 +577,47 @@ class ReaderViewModelTest {
             settingsRepo = FakeSettingsRepository(ReaderSettings(aiEnabled = true)),
         )
         assertTrue(vm.uiState.value.aiEnabled)
+    }
+
+    // ---------- заметки (этап 8) ----------
+
+    @Test
+    fun `opening book subscribes to notes`() = runTest {
+        openBookWithGeometry()
+        assertEquals(listOf(book.id), noteRepository.observedBooks)
+    }
+
+    @Test
+    fun `notes flow into ui state`() = runTest {
+        openBookWithGeometry()
+        noteRepository.add(Note("n1", book.id, 0, "цитата", "текст заметки", 1000L))
+
+        val notes = viewModel.uiState.value.notes
+        assertEquals(1, notes.size)
+        assertEquals("текст заметки", notes.single().text)
+    }
+
+    @Test
+    fun `addNote uses current chapter and trims text`() = runTest {
+        openBookWithGeometry()
+        viewModel.addNote("выделенный текст", "  текст заметки  ")
+
+        val note = noteRepository.notes.single()
+        assertEquals(book.id, note.bookId)
+        assertEquals(0, note.chapterIndex)
+        assertEquals("выделенный текст", note.quotedText)
+        assertEquals("текст заметки", note.text)
+        assertTrue("id должен генерироваться", note.id.isNotBlank())
+    }
+
+    @Test
+    fun `deleteNote removes note from state`() = runTest {
+        openBookWithGeometry()
+        viewModel.addNote("цитата", "текст")
+        val id = noteRepository.notes.single().id
+
+        viewModel.deleteNote(id)
+
+        assertTrue(viewModel.uiState.value.notes.isEmpty())
     }
 }

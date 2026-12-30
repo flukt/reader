@@ -21,6 +21,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -28,6 +33,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -56,6 +62,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -64,6 +71,7 @@ import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.Footnote
 import dev.reader.bookio.api.model.Span
 import dev.reader.core.designsystem.font.BundledFonts
+import dev.reader.core.domain.model.Note
 import dev.reader.feature.reader.pagination.Page
 import dev.reader.feature.reader.pagination.slicedSpans
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +96,9 @@ fun ReaderScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val density = LocalDensity.current
     var showToc by remember { mutableStateOf(false) }
+    var showNotes by remember { mutableStateOf(false) }
+    // Цитата для диалога добавления заметки (null — диалог закрыт).
+    var noteDraftQuote by remember { mutableStateOf<String?>(null) }
 
     // Позиции блоков на странице в координатах окна — для маркеров выделения;
     // координаты корня вычитаются при размещении оверлея.
@@ -127,6 +138,21 @@ fun ReaderScreen(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.List,
                                 contentDescription = "Оглавление",
+                            )
+                        }
+                    }
+                    // Заметки книги со счётчиком.
+                    BadgedBox(
+                        badge = {
+                            if (state.notes.isNotEmpty()) {
+                                Badge { Text(state.notes.size.toString()) }
+                            }
+                        },
+                    ) {
+                        IconButton(onClick = { showNotes = true }) {
+                            Icon(
+                                imageVector = Icons.Default.Create,
+                                contentDescription = "Заметки",
                             )
                         }
                     }
@@ -201,6 +227,9 @@ fun ReaderScreen(
                         viewModel.selectedText()?.let { clipboard.setText(AnnotatedString(it)) }
                         viewModel.clearSelection()
                     },
+                    onAddNote = {
+                        viewModel.selectedText()?.let { noteDraftQuote = it }
+                    },
                 )
             }
         }
@@ -214,6 +243,31 @@ fun ReaderScreen(
                     showToc = false
                 },
                 onDismiss = { showToc = false },
+            )
+        }
+
+        if (showNotes) {
+            NotesSheet(
+                notes = state.notes,
+                chapters = state.chapters,
+                onNoteClick = { note ->
+                    viewModel.onChapterSelected(note.chapterIndex)
+                    showNotes = false
+                },
+                onDelete = viewModel::deleteNote,
+                onDismiss = { showNotes = false },
+            )
+        }
+
+        noteDraftQuote?.let { quote ->
+            NoteDialog(
+                quotedText = quote,
+                onConfirm = { text ->
+                    viewModel.addNote(quote, text)
+                    viewModel.clearSelection()
+                    noteDraftQuote = null
+                },
+                onDismiss = { noteDraftQuote = null },
             )
         }
     }
@@ -265,6 +319,124 @@ private fun TocSheet(
             }
         }
     }
+}
+
+/**
+ * Заметки книги: цитата, текст, дата и удаление. Тап по заметке — переход к главе.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NotesSheet(
+    notes: List<Note>,
+    chapters: List<ChapterSummary>,
+    onNoteClick: (Note) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            Text("Заметки", style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(8.dp))
+            if (notes.isEmpty()) {
+                Text(
+                    text = "Заметок пока нет. Выделите текст долгим тапом и нажмите «Заметка».",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            notes.forEach { note ->
+                val chapterTitle = chapters.getOrNull(note.chapterIndex)?.title
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .clickable { onNoteClick(note) }
+                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "«${note.quotedText}»",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontStyle = FontStyle.Italic,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(text = note.text, style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = buildString {
+                                append(formatNoteDate(note.createdAtEpochMs))
+                                if (chapterTitle != null) append(" · ").append(chapterTitle)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { onDelete(note.id) }) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Удалить заметку",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Дата заметки в компактном виде (dd.MM.yyyy HH:mm). */
+private fun formatNoteDate(epochMs: Long): String =
+    java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.getDefault())
+        .format(java.util.Date(epochMs))
+
+/** Диалог добавления заметки: цитата показана, пользователь вводит текст. */
+@Composable
+private fun NoteDialog(
+    quotedText: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Заметка") },
+        text = {
+            Column {
+                Text(
+                    text = "«$quotedText»",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontStyle = FontStyle.Italic,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Текст заметки") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(text) }, enabled = text.isNotBlank()) {
+                Text("Сохранить")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        },
+    )
 }
 
 /**

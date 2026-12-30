@@ -14,6 +14,7 @@ import dev.reader.bookio.api.render.FixedLayoutRendererFactory
 import dev.reader.bookio.api.source.BookSource
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.core.domain.model.Note
 import dev.reader.feature.reader.pagination.BlockPoint
 import dev.reader.feature.reader.pagination.Page
 import dev.reader.feature.reader.pagination.PageConfig
@@ -25,12 +26,15 @@ import dev.reader.feature.reader.pagination.TapResolverFactory
 import dev.reader.feature.reader.pagination.TextSelection
 import dev.reader.feature.reader.pagination.wordRangeAt
 import dev.reader.core.domain.repo.BookRepository
+import dev.reader.core.domain.repo.NoteRepository
 import dev.reader.core.domain.repo.SettingsRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 import javax.inject.Inject
 
 data class ChapterSummary(val index: Int, val title: String)
@@ -65,12 +69,15 @@ data class ReaderUiState(
     val selection: ActiveSelection? = null,
     /** Флаг ИИ из настроек: контекстное меню показывает «Перевод» только при включённом ИИ. */
     val aiEnabled: Boolean = false,
+    /** Заметки открытой книги (новые сверху). */
+    val notes: List<Note> = emptyList(),
     val error: String? = null,
 )
 
 @HiltViewModel
 class ReaderViewModel @Inject constructor(
     private val bookRepository: BookRepository,
+    private val noteRepository: NoteRepository,
     private val documentLoader: BookDocumentLoader,
     private val fixedLayoutRendererFactory: FixedLayoutRendererFactory,
     paginationEngineFactory: PaginationEngineFactory,
@@ -86,6 +93,8 @@ class ReaderViewModel @Inject constructor(
     private var pageConfig: PageConfig? = null
     private val pagesByChapter = mutableMapOf<Int, List<Page>>()
     private var fixedRenderer: FixedLayoutRenderer? = null
+    private var currentBookId: String? = null
+    private var notesJob: Job? = null
 
     // Типографика из настроек: шрифт текста и масштаб. Движок/резолвер пересоздаются
     // при смене шрифта (измеритель должен совпадать со шрифтом рендера — ADR 0001).
@@ -128,6 +137,8 @@ class ReaderViewModel @Inject constructor(
                     return@launch
                 }
                 closeFixedRenderer() // рендерер предыдущей книги (если открывали фикс-формат)
+                currentBookId = bookId
+                observeNotes(bookId)
 
                 val extension = fixedExtension(book)
                 if (fixedLayoutRendererFactory.supportsExtension(extension)) {
@@ -157,6 +168,37 @@ class ReaderViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false, error = e.message ?: "Не удалось открыть книгу") }
             }
         }
+    }
+
+    /** Подписка на заметки открытой книги; предыдущая подписка отменяется. */
+    private fun observeNotes(bookId: String) {
+        notesJob?.cancel()
+        notesJob = viewModelScope.launch {
+            noteRepository.observeForBook(bookId).collect { notes ->
+                _uiState.update { it.copy(notes = notes) }
+            }
+        }
+    }
+
+    /** Добавить заметку к текущей главе (цитата — выделенный текст, текст — ввод пользователя). */
+    fun addNote(quotedText: String, text: String) {
+        val state = _uiState.value
+        viewModelScope.launch {
+            noteRepository.add(
+                Note(
+                    id = UUID.randomUUID().toString(),
+                    bookId = currentBookId ?: return@launch,
+                    chapterIndex = state.currentChapterIndex,
+                    quotedText = quotedText,
+                    text = text.trim(),
+                    createdAtEpochMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    fun deleteNote(id: String) {
+        viewModelScope.launch { noteRepository.delete(id) }
     }
 
     /** Вызывается экраном после измерения геометрии (размер и плотность экрана). */
