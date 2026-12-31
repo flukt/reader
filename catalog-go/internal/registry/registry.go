@@ -22,6 +22,19 @@ type Adapter interface {
 	DownloadLinks(ctx context.Context, baseURL, id string) ([]model.DownloadLink, error)
 }
 
+// AuthorSearcher — опциональная возможность адаптера: поиск по авторам.
+// Реализуется не всеми источниками (поиск по авторам есть у Flibusta);
+// вызывающая сторона проверяет через type assertion.
+type AuthorSearcher interface {
+	SearchAuthors(ctx context.Context, baseURL, query string) ([]model.Author, error)
+}
+
+// AuthorBooksProvider — опциональная возможность адаптера: список книг автора.
+// Парный к [AuthorSearcher]; идентификатор автора — путь вида /a/<ID> или просто <ID>.
+type AuthorBooksProvider interface {
+	AuthorBooks(ctx context.Context, baseURL, authorID string) ([]model.Book, error)
+}
+
 // SourceInfo — описание источника для Kotlin-стороны.
 type SourceInfo struct {
 	ID          string `json:"id"`

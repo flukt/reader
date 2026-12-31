@@ -11,6 +11,15 @@
 //     (атрибут style со значением "size") и ссылки /b/<ID>/read (online-чтение, пропускаем),
 //     /b/<ID>/fb2, /b/<ID>/epub, /b/<ID>/mobi и т.п. — формат в последнем сегменте пути;
 //     для компиляций вместо форматов одна ссылка /b/<ID>/download (формат неизвестен).
+//   - Поиск по авторам: та же выдача /booksearch?ask=..., секция писателей — <li> с
+//     <a href="/a/AID">имя</a> и счётчиком «(N книги)»; в записях книг есть и /a/-ссылка,
+//     но там есть и /b/-ссылка, поэтому фильтр «есть /a/ и нет /b/» достаточно.
+//   - Страница автора /a/<ID>: имя — в <title> («Имя | Флибуста»); основной список книг
+//     лежит внутри <form method="POST" action="/a/<ID>"> (записи: заголовок /b/<ID>,
+//     блок издания <span style=size>, ссылки форматов; серии — <a href="/s/..."> с жанрами).
+//     Вне формы на странице встречаются ссылки на книги в боковых блоках («Впечатления
+//     о книгах» и т.п.) — их исключаем обходом только поддерева формы; запасной путь без
+//     формы принимает лишь записи с <span style=size> сразу после заголовка.
 package flibusta
 
 import (
@@ -55,6 +64,35 @@ func (a *Adapter) Search(ctx context.Context, baseURL, query string) ([]model.Bo
 		return nil, fmt.Errorf("flibusta search: %w", err)
 	}
 	return ParseSearchResults(body)
+}
+
+// SearchAuthors выполняет поиск по авторам: та же выдача /booksearch?ask=...,
+// но извлекается секция писателей (реализует registry.AuthorSearcher).
+func (a *Adapter) SearchAuthors(ctx context.Context, baseURL, query string) ([]model.Author, error) {
+	if strings.TrimSpace(query) == "" {
+		return nil, fmt.Errorf("flibusta: empty query")
+	}
+	endpoint := fmt.Sprintf("%s/booksearch?ask=%s", strings.TrimRight(baseURL, "/"), url.QueryEscape(query))
+	body, err := a.client.GetBody(ctx, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("flibusta search authors: %w", err)
+	}
+	return ParseAuthors(body)
+}
+
+// AuthorBooks возвращает список книг автора с страницы /a/<ID>
+// (реализует registry.AuthorBooksProvider; идентификатор — путь вида /a/<ID> или просто <ID>).
+func (a *Adapter) AuthorBooks(ctx context.Context, baseURL, authorID string) ([]model.Book, error) {
+	authorPath := authorPathFromID(authorID)
+	if authorPath == "" {
+		return nil, fmt.Errorf("flibusta: empty author id")
+	}
+	endpoint := strings.TrimRight(baseURL, "/") + authorPath
+	body, err := a.client.GetBody(ctx, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("flibusta author books: %w", err)
+	}
+	return ParseAuthorBooks(body)
 }
 
 // DownloadLinks возвращает ссылки скачивания для книги с идентификатором id
@@ -133,6 +171,217 @@ func parseBookItem(li *html.Node) (model.Book, bool) {
 		Author: author,
 		// Формат и размер в выдаче поиска не показываются — уточняются на странице книги.
 	}, true
+}
+
+// ParseAuthors извлекает авторов из HTML выдачи поиска /booksearch?ask=...
+// (секция писателей; см. описание пакета).
+func ParseAuthors(body []byte) ([]model.Author, error) {
+	doc, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("flibusta: parse html: %w", err)
+	}
+	var authors []model.Author
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.DataAtom == atom.Li {
+			if a, ok := parseAuthorItem(n); ok {
+				authors = append(authors, a)
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return authors, nil
+}
+
+// authorBookCountRe — счётчик книг в записи писателя: «(3 книги)», «(1 книга)», «(12 книг)».
+var authorBookCountRe = regexp.MustCompile(`(\d+)\s*книг`)
+
+// parseAuthorItem разбирает один <li> выдачи как запись писателя:
+// есть /a/-ссылка (имя автора) и нет /b/-ссылки (иначе это запись книги —
+// в ней /a/-ссылка стоит после дефиса как автор издания).
+func parseAuthorItem(li *html.Node) (model.Author, bool) {
+	var authorPath, name string
+	hasBookLink := false
+
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.DataAtom == atom.A {
+			href := attr(n, "href")
+			switch {
+			case bookPathFromHref(href) != "":
+				hasBookLink = true
+			case authorPath == "" && authorPathFromHref(href) != "":
+				authorPath = authorPathFromHref(href)
+				name = strings.TrimSpace(nodeText(n))
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(li)
+
+	if authorPath == "" || hasBookLink || name == "" {
+		return model.Author{}, false
+	}
+	count := 0
+	if m := authorBookCountRe.FindStringSubmatch(nodeText(li)); m != nil {
+		count, _ = strconv.Atoi(m[1]) // regex гарантирует число; переполнение → 0
+	}
+	return model.Author{
+		ID:        strings.TrimPrefix(authorPath, "/a/"),
+		Name:      name,
+		BookCount: count,
+	}, true
+}
+
+// ParseAuthorBooks извлекает книги со страницы автора /a/<ID>.
+// Основной список берётся из поддерева <form method="POST" action="/a/..."> (боковые
+// блоки со ссылками на книги исключаются). Если форма не найдена — обход всего
+// документа, но принимаются только записи с блоком издания <span style=size>
+// сразу после заголовка (у боковых ссылок его нет).
+func ParseAuthorBooks(body []byte) ([]model.Book, error) {
+	doc, err := html.Parse(bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("flibusta: parse html: %w", err)
+	}
+	authorName := extractPageTitle(doc)
+
+	listRoot := findBookListForm(doc)
+	requireSize := listRoot == nil
+	root := doc
+	if listRoot != nil {
+		root = listRoot
+	}
+
+	var books []model.Book
+	cur := -1 // индекс текущей книги в books (-1 — ещё не задана)
+
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch n.DataAtom {
+			case atom.A:
+				href := attr(n, "href")
+				if p := bookPathFromHref(href); p != "" {
+					title := strings.TrimSpace(nodeText(n))
+					if title != "" && (!requireSize || nextElementSiblingIsSizeSpan(n)) {
+						books = append(books, model.Book{ID: p, Title: title, Author: authorName})
+						cur = len(books) - 1
+						return // в заголовке книги вложенных ссылок нет
+					}
+				} else if format, ok := downloadFormatFromHref(href); ok && cur >= 0 && books[cur].Format == "" {
+					books[cur].Format = format
+				}
+			case atom.Span:
+				if attr(n, "style") == "size" && cur >= 0 && books[cur].Size == 0 {
+					books[cur].Size = parseSize(nodeText(n))
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(root)
+	return books, nil
+}
+
+// findBookListForm ищет в дереве форму основного списка книг автора:
+// <form method="POST" action="/a/..."> (форма сортировки выше — без method=POST).
+func findBookListForm(doc *html.Node) *html.Node {
+	var found *html.Node
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if found != nil {
+			return
+		}
+		if n.Type == html.ElementNode && n.DataAtom == atom.Form &&
+			attr(n, "method") == "POST" && strings.HasPrefix(attr(n, "action"), "/a/") {
+			found = n
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return found
+}
+
+// nextElementSiblingIsSizeSpan — следующий элементный сосед узла (пробельный текст
+// пропускается) — блок издания <span style=size>: признак записи книги на странице автора.
+func nextElementSiblingIsSizeSpan(n *html.Node) bool {
+	for c := n.NextSibling; c != nil; c = c.NextSibling {
+		if c.Type == html.TextNode && strings.TrimSpace(c.Data) == "" {
+			continue
+		}
+		return c.Type == html.ElementNode && c.DataAtom == atom.Span && attr(c, "style") == "size"
+	}
+	return false
+}
+
+// extractPageTitle извлекает имя автора из <title> страницы: «Имя | Флибуста» → «Имя».
+// В дереве первый <title> — заголовок документа (svg-подписи оценок идут позже).
+func extractPageTitle(doc *html.Node) string {
+	var titleText string
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if titleText != "" {
+			return
+		}
+		if n.Type == html.ElementNode && n.DataAtom == atom.Title {
+			titleText = strings.TrimSpace(nodeText(n))
+			return
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	if i := strings.Index(titleText, "|"); i >= 0 {
+		titleText = titleText[:i]
+	}
+	return strings.TrimSpace(titleText)
+}
+
+// authorPathFromHref возвращает нормализованный путь автора /a/<ID> из href ссылки,
+// если тот ведёт на автора (/a/<число>, без вложенных сегментов), иначе "".
+func authorPathFromHref(href string) string {
+	if !strings.HasPrefix(href, "/a/") {
+		return ""
+	}
+	rest := href[len("/a/"):]
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if !isDigits(rest) {
+		return ""
+	}
+	return "/a/" + rest
+}
+
+// authorPathFromID нормализует идентификатор автора к пути /a/<ID>:
+// принимает как «/a/6759», так и «6759».
+func authorPathFromID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	if p := authorPathFromHref(id); p != "" {
+		return p
+	}
+	if isDigits(id) {
+		return "/a/" + id
+	}
+	// Неизвестный формат — используем как есть (на случай изменений разметки).
+	if !strings.HasPrefix(id, "/") {
+		return "/" + id
+	}
+	return id
 }
 
 // ParseDownloadLinks извлекает ссылки скачивания со страницы книги /b/<ID>.

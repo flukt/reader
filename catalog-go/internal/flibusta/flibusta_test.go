@@ -59,6 +59,102 @@ func TestParseSearchResultsEmpty(t *testing.T) {
 	}
 }
 
+func TestParseAuthorsRealFixture(t *testing.T) {
+	// Секция писателей в выдаче поиска: li с /a/-ссылкой и счётчиком «(3 книги)»;
+	// записи книг (есть /b/-ссылка) и серия (/sequence/) отбрасываются.
+	authors, err := ParseAuthors(readFixture(t, "search.html"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(authors) != 1 {
+		t.Fatalf("expected 1 author, got %d: %+v", len(authors), authors)
+	}
+	a := authors[0]
+	// Имя склеивается из span-подсветок совпадений.
+	if a.ID != "291778" || a.Name != "Маргарита Мастеркова-Тупицына" || a.BookCount != 3 {
+		t.Errorf("author = %+v, want id=291778 name=%q bookCount=3", a, "Маргарита Мастеркова-Тупицына")
+	}
+}
+
+func TestParseAuthorsEmpty(t *testing.T) {
+	// Выдача без секции писателей: только книги и серии.
+	fixture := `<html><body>
+<ul><li><a href="/sequence/101136">Литература и история</a> (3 книги)</li></ul>
+<h3> Найденные книги (1 из 1):</h3>
+<ul><li><a href="/b/123">Капитанская дочка</a> - <a href="/a/456">Пушкин</a></li></ul>
+</body></html>`
+	authors, err := ParseAuthors([]byte(fixture))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(authors) != 0 {
+		t.Fatalf("expected 0 authors, got %d: %+v", len(authors), authors)
+	}
+}
+
+func TestParseAuthorBooksRealFixture(t *testing.T) {
+	books, err := ParseAuthorBooks(readFixture(t, "author.html"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(books) != 3 {
+		t.Fatalf("expected 3 books, got %d: %+v", len(books), books)
+	}
+	want := []struct{ id, title string; size int64 }{
+		{"/b/812473", "Мифология русских войн. Том I", 1621 * 1024},
+		{"/b/812474", "Мифология русских войн. Том II", 1910 * 1024},
+		{"/b/895965", "Священные войны православного мира", 2287 * 1024},
+	}
+	for i, w := range want {
+		b := books[i]
+		if b.ID != w.id || b.Title != w.title {
+			t.Errorf("book[%d] = %+v, want id=%q title=%q", i, b, w.id, w.title)
+		}
+		if b.Size != w.size {
+			t.Errorf("book[%d].Size = %d, want %d", i, b.Size, w.size)
+		}
+		// Имя автора — из <title> страницы; формат — первая ссылка (/b/ID/fb2).
+		if b.Author != "Андрей Вячеславович Кураев" {
+			t.Errorf("book[%d].Author = %q", i, b.Author)
+		}
+		if b.Format != "fb2" {
+			t.Errorf("book[%d].Format = %q, want fb2", i, b.Format)
+		}
+	}
+}
+
+func TestParseAuthorBooksFallbackNoForm(t *testing.T) {
+	// Без формы основного списка — обход всего документа, но только записи
+	// с <span style=size> после заголовка: боковая ссылка на книгу отбрасывается.
+	books, err := ParseAuthorBooks(readFixture(t, "author_noform.html"))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(books) != 3 {
+		t.Fatalf("expected 3 books (боковая ссылка отброшена), got %d: %+v", len(books), books)
+	}
+	for _, b := range books {
+		if b.ID == "/b/861166" {
+			t.Errorf("sidebar book link leaked into results: %+v", b)
+		}
+	}
+}
+
+func TestAuthorPathFromID(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{"/a/6759", "/a/6759"},
+		{"6759", "/a/6759"},
+		{"/a/6759?x=1", "/a/6759"},
+		{"", ""},
+		{"abc", "/abc"}, // неизвестный формат — как есть
+	}
+	for _, tt := range tests {
+		if got := authorPathFromID(tt.in); got != tt.want {
+			t.Errorf("authorPathFromID(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
 func TestParseDownloadLinksRealFixture(t *testing.T) {
 	links, err := ParseDownloadLinks(readFixture(t, "book.html"), "https://flibusta.site")
 	if err != nil {

@@ -74,6 +74,84 @@ func Search(sourceID, query string) (string, error) {
 	return string(data), nil
 }
 
+// SearchAuthors выполняет поиск по авторам в источнике (возможность есть не у всех
+// источников — см. registry.AuthorSearcher) и возвращает JSON-массив:
+// [{"source":"flibusta","id":"6759","name":"...","bookCount":3}, ...]
+func SearchAuthors(sourceID, query string) (string, error) {
+	baseURL, err := registry.BaseURL(sourceID)
+	if err != nil {
+		return "", err
+	}
+	adapter, err := registry.Get(sourceID)
+	if err != nil {
+		return "", err
+	}
+	searcher, ok := adapter.(registry.AuthorSearcher)
+	if !ok {
+		return "", fmt.Errorf("bind: источник %q: поиск по авторам не поддерживается", sourceID)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), searchTimeout)
+	defer cancel()
+
+	authors, err := searcher.SearchAuthors(ctx, baseURL, query)
+	if err != nil {
+		return "", fmt.Errorf("bind: search authors %q: %w", sourceID, err)
+	}
+
+	out := make([]authorJSON, 0, len(authors))
+	for _, a := range authors {
+		out = append(out, authorJSON{Source: sourceID, ID: a.ID, Name: a.Name, BookCount: a.BookCount})
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return "", fmt.Errorf("bind: marshal search authors: %w", err)
+	}
+	return string(data), nil
+}
+
+// AuthorBooks возвращает JSON-массив книг автора (парный к SearchAuthors; схема
+// результатов совпадает с Search): [{"source":"flibusta","id":"/b/812473",...}, ...]
+func AuthorBooks(sourceID, authorID string) (string, error) {
+	baseURL, err := registry.BaseURL(sourceID)
+	if err != nil {
+		return "", err
+	}
+	adapter, err := registry.Get(sourceID)
+	if err != nil {
+		return "", err
+	}
+	provider, ok := adapter.(registry.AuthorBooksProvider)
+	if !ok {
+		return "", fmt.Errorf("bind: источник %q: список книг автора не поддерживается", sourceID)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), searchTimeout)
+	defer cancel()
+
+	books, err := provider.AuthorBooks(ctx, baseURL, authorID)
+	if err != nil {
+		return "", fmt.Errorf("bind: author books %q: %w", sourceID, err)
+	}
+
+	out := make([]searchResultJSON, 0, len(books))
+	for _, b := range books {
+		out = append(out, searchResultJSON{
+			Source: sourceID,
+			ID:     b.ID,
+			Title:  b.Title,
+			Author: b.Author,
+			Format: b.Format,
+			Size:   b.Size,
+		})
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return "", fmt.Errorf("bind: marshal author books: %w", err)
+	}
+	return string(data), nil
+}
+
 // DownloadLinks возвращает JSON-массив ссылок скачивания для книги:
 // [{"url":"...","format":"fb2","size":524288}, ...]
 func DownloadLinks(sourceID, id string) (string, error) {
@@ -120,6 +198,14 @@ type downloadLinkJSON struct {
 	URL    string `json:"url"`
 	Format string `json:"format"`
 	Size   int64  `json:"size"`
+}
+
+// authorJSON — зеркало dev.reader.core.domain.model.CatalogAuthor.
+type authorJSON struct {
+	Source    string `json:"source"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	BookCount int    `json:"bookCount"`
 }
 
 // compile-time проверка, что model используется (иначе линтеры ругаются на пустую зависимость).
