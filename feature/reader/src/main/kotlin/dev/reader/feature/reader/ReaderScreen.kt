@@ -437,9 +437,12 @@ private fun TocSheet(
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        // Прокрутка обязательна: у EPUB с дробным spine глав может быть >100
+        // (титульные листы и разделители — отдельные spine-элементы).
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 24.dp),
         ) {

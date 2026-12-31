@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import dev.reader.ai.api.LlmProvider
@@ -322,6 +323,30 @@ class ReaderScreenTest {
         // Шит закрыт: контролы показывают текущую главу, страница — текст главы 2.
         composeRule.onNodeWithText("Вторая глава текст").assertIsDisplayed()
         composeRule.onNodeWithText("Глава 2").assertIsDisplayed()
+    }
+
+    @Test
+    fun `toc sheet scrolls to late chapters`() {
+        // 40 глав: список заведомо выше шита — без прокрутки поздние главы
+        // недостижимы (у EPUB с дробным spine глав может быть >100).
+        val manyChapters = BookDocument(
+            title = "Много глав",
+            chapters = (1..40).map { i ->
+                Chapter("ch-$i", "Глава $i", listOf(Block.Text(listOf(Span("Текст главы $i")))))
+            },
+        )
+        setScreen(doc = manyChapters)
+
+        composeRule.onNodeWithContentDescription("Оглавление").performClick()
+        // Последняя глава существует в дереве, но вне видимой области шита.
+        composeRule.onNodeWithText("Глава 40").assertExists()
+
+        // Прокрутка списка до главы: она становится видимой и выбираемой.
+        composeRule.onNodeWithText("Глава 40").performScrollTo()
+        composeRule.onNodeWithText("Глава 40").assertIsDisplayed()
+        composeRule.onNodeWithText("Глава 40").performClick()
+
+        composeRule.onNodeWithText("Текст главы 40").assertIsDisplayed()
     }
 
     @Test
