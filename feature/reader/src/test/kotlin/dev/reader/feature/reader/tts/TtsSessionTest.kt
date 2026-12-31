@@ -1,5 +1,7 @@
 package dev.reader.feature.reader.tts
 
+import dev.reader.ai.tts.SpeechSynthesizer
+import dev.reader.ai.tts.UtteranceListener
 import dev.reader.bookio.api.model.Block
 import dev.reader.bookio.api.model.Chapter
 import dev.reader.bookio.api.model.Span

@@ -38,5 +38,7 @@ include(
     ":bookio:pdf",
     ":bookio:djvu",
     ":ai:api",
+    ":ai:tts-api",
     ":ai:local-llama",
+    ":ai:sherpa-tts",
 )

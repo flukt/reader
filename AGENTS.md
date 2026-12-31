@@ -21,8 +21,11 @@ bookio/pdf           — рендерер PDF на встроенном android.
 bookio/djvu          — отложен по лицензии (DjVuLibre GPL v2+); понятная ошибка при открытии
 catalog-go           — Go-модуль: скрейперы flibusta/zlibrary/libgen + пакет bind (gomobile)
 ai/api               — LlmProvider/LlmProviderFactory, RemoteLlmProvider (OpenAI-compatible SSE)
+ai/tts-api           — порты синтеза речи: SpeechSynthesizer/UtteranceListener/SpeechSynthesizerFactory
 ai/local-llama       — LocalLlamaProvider + JNI llama.cpp v1.2.0 (externalNativeBuild;
                        подключается ТОЛЬКО во флейвор full; ABI arm64-v8a/x86_64)
+ai/sherpa-tts        — локальный синтез речи sherpa-onnx v2.0.4 (готовые .so + вендоренный Tts.kt,
+                       модель MMS-rus CC-BY-NC из scripts/fetch-sherpa.sh; ТОЛЬКО флейвор full)
 ```
 
 ## Команды
@@ -43,6 +46,9 @@ make docker-test
 
 # Шрифты из коробки
 ./scripts/fetch-fonts.sh
+
+# Нативные .so sherpa-onnx + модель TTS MMS-rus (для флейвора full)
+./scripts/fetch-sherpa.sh
 ```
 
 Локальная сборка требует JDK 17, Android SDK (ANDROID_HOME), Go 1.26+ и gomobile
@@ -54,7 +60,10 @@ debug, включая full с JNI-компиляцией llama.cpp. Сам llama
 FetchContent при первой конфигурации (нужна сеть; пин по тегу + SHA256 в CMakeLists.txt).
 Таск `:app:gomobileBind` собирает AAR каталогов в `app/libs/reader-catalog.aar`
 (Java-пакет `dev.reader.catalog.bind`, класс `Bind`, методы со строчной первой буквы:
-`sources()`, `search()`, `downloadLinks()` — так gobind маппит Go-имена).
+`sources()`, `search()`, `downloadLinks()` — так gobind маппит Go-имена). Модуль
+`ai:sherpa-tts` NDK не требует (нативные .so берутся готовыми из релиза), но для
+сборки full нужен запуск `./scripts/fetch-sherpa.sh` (~160 МБ: .so + модель MMS-rus);
+без него full собирается, а движок sherpa просто не появляется в меню озвучки.
 
 ## Конвенции
 

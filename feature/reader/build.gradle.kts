@@ -36,6 +36,7 @@ dependencies {
     implementation(project(":core:designsystem"))
     implementation(project(":bookio:api"))
     implementation(project(":ai:api"))
+    implementation(project(":ai:tts-api"))
 
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)

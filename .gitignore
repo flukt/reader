@@ -20,6 +20,10 @@ core/data/schemas/
 core/designsystem/src/main/res/font/*.ttf
 core/designsystem/src/main/res/font/*.otf
 
+# Нативные .so sherpa-onnx и модель TTS (восстанавливаются scripts/fetch-sherpa.sh)
+ai/sherpa-tts/src/main/jniLibs/
+ai/sherpa-tts/src/main/assets/models/
+
 # Go
 catalog-go/coverage.out
 catalog-go/vendor/

@@ -1,9 +1,9 @@
 package dev.reader.app.tts
 
 import android.content.Context
-import dev.reader.feature.reader.tts.SpeechSynthesizer
-import dev.reader.feature.reader.tts.SpeechSynthesizerFactory
-import dev.reader.feature.reader.tts.TtsEngineInfo
+import dev.reader.ai.tts.SpeechSynthesizer
+import dev.reader.ai.tts.SpeechSynthesizerFactory
+import dev.reader.ai.tts.TtsEngineInfo
 
 /**
  * Фабрика синтезаторов app-слоя: системный голос TextToSpeech.

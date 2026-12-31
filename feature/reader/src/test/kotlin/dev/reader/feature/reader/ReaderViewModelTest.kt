@@ -27,10 +27,10 @@ import dev.reader.feature.reader.pagination.PaginationEngine
 import dev.reader.feature.reader.pagination.SelectionHandle
 import dev.reader.feature.reader.pagination.TapResolver
 import dev.reader.feature.reader.pagination.TextSelection
-import dev.reader.feature.reader.tts.SpeechSynthesizer
-import dev.reader.feature.reader.tts.SpeechSynthesizerFactory
-import dev.reader.feature.reader.tts.TtsEngineInfo
-import dev.reader.feature.reader.tts.UtteranceListener
+import dev.reader.ai.tts.SpeechSynthesizer
+import dev.reader.ai.tts.SpeechSynthesizerFactory
+import dev.reader.ai.tts.TtsEngineInfo
+import dev.reader.ai.tts.UtteranceListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow

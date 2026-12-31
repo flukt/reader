@@ -29,9 +29,9 @@ import dev.reader.feature.reader.pagination.TapResolver
 import dev.reader.feature.reader.pagination.TapResolverFactory
 import dev.reader.feature.reader.pagination.TextSelection
 import dev.reader.feature.reader.pagination.wordRangeAt
-import dev.reader.feature.reader.tts.SpeechSynthesizer
-import dev.reader.feature.reader.tts.SpeechSynthesizerFactory
-import dev.reader.feature.reader.tts.TtsEngineInfo
+import dev.reader.ai.tts.SpeechSynthesizer
+import dev.reader.ai.tts.SpeechSynthesizerFactory
+import dev.reader.ai.tts.TtsEngineInfo
 import dev.reader.feature.reader.tts.TtsSentence
 import dev.reader.feature.reader.tts.TtsSession
 import dev.reader.feature.reader.tts.buildChapterSentences

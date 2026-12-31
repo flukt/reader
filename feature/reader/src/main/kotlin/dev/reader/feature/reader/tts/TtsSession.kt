@@ -1,5 +1,8 @@
 package dev.reader.feature.reader.tts
 
+import dev.reader.ai.tts.SpeechSynthesizer
+import dev.reader.ai.tts.UtteranceListener
+
 /**
  * Сессия озвучки главы: очередь предложений, переключение по завершению utterance,
  * остановка. Чистая логика — синтезатор подаётся извне (фейк в юнит-тестах).

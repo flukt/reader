@@ -7,7 +7,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.reader.app.tts.AndroidSpeechSynthesizerFactory
-import dev.reader.feature.reader.tts.SpeechSynthesizerFactory
+import dev.reader.ai.tts.SpeechSynthesizerFactory
 import javax.inject.Singleton
 
 /**

@@ -1,4 +1,4 @@
-package dev.reader.feature.reader.tts
+package dev.reader.ai.tts
 
 /** Слушатель завершения озвучки (реализуется сессией TTS в VM). */
 interface UtteranceListener {
@@ -10,6 +10,7 @@ interface UtteranceListener {
  * Порт синтеза речи. Реализации: системный TextToSpeech (app), sherpa-onnx (ai:sherpa-tts).
  * Контракт: [speak] озвучивает асинхронно; по завершении вызывается
  * [UtteranceListener.onUtteranceCompleted] с тем же [utteranceId].
+ * Конструктор реализации не должен грузить нативную библиотеку — только явный вызов.
  */
 interface SpeechSynthesizer {
 
@@ -30,7 +31,7 @@ data class TtsEngineInfo(val id: String, val displayName: String)
 
 /**
  * Фабрика синтезаторов по id движка. Реализуется в app-слое: lite — только системный;
- * full — системный + sherpa-onnx (если модуль доступен).
+ * full — системный + sherpa-onnx (если модель на устройстве).
  */
 interface SpeechSynthesizerFactory {
 

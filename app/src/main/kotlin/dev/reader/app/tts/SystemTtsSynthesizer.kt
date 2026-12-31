@@ -2,8 +2,8 @@ package dev.reader.app.tts
 
 import android.content.Context
 import android.speech.tts.TextToSpeech
-import dev.reader.feature.reader.tts.SpeechSynthesizer
-import dev.reader.feature.reader.tts.UtteranceListener
+import dev.reader.ai.tts.SpeechSynthesizer
+import dev.reader.ai.tts.UtteranceListener
 
 /**
  * Системный синтезатор речи (android.speech.tts.TextToSpeech).

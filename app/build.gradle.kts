@@ -101,9 +101,12 @@ dependencies {
     implementation(project(":bookio:pdf"))
     implementation(project(":bookio:djvu"))
     implementation(project(":ai:api"))
+    implementation(project(":ai:tts-api"))
     // Локальная нейросеть — только в флейворе full (требование лёгкости lite-сборки).
     // В Kotlin DSL flavor-конфигурации вызываются строкой.
     "fullImplementation"(project(":ai:local-llama"))
+    // Локальный синтез речи sherpa-onnx — тоже только full (нативные .so + модель в assets).
+    "fullImplementation"(project(":ai:sherpa-tts"))
 
     // AAR, генерируемый таском :app:gomobileBind из catalog-go.
     implementation(files(catalogAar))
