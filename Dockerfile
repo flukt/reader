@@ -136,11 +136,16 @@ RUN --mount=type=cache,target=/root/.ccache \
     ./gradlew --no-daemon assembleDebug
 
 # ---------- 4. Тесты: Kotlin unit-тесты + Go-тесты, гейт покрытия Kover ----------
-# `test` покрывает и Android-модули (unit-тесты всех вариантов), и чистые JVM-модули.
+# `test` покрывает и Android-модули (юнит-тесты debug-варианта; у UI-фичей release-
+# юнит-тесты отключены — манифест с ComponentActivity для Robolectric только в debug),
+# и чистые JVM-модули.
 # --continue: прогонять все тесты даже при падениях — все ошибки за один итерацию.
 FROM build AS test
+# Кэш /root/.m2: Robolectric при первом прогоне скачивает android-all jar (SDK 35,
+# ~150 МБ) в локальный maven-репозиторий; cache-mount переживает пересборки.
 RUN --mount=type=cache,target=/root/.ccache \
     --mount=type=cache,target=/tmp/reader-fetchcontent \
+    --mount=type=cache,target=/root/.m2 \
     ./gradlew --no-daemon --continue test koverVerify \
  && cd catalog-go && go vet ./... && go test -race -coverprofile=coverage.out ./...
 

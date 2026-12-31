@@ -25,6 +25,10 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        // Robolectric (Compose UI-тесты) требует слитые ресурсы и манифест.
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 dependencies {
@@ -43,4 +47,18 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
+
+    // Robolectric + Compose UI-тесты (JVM, внутри Docker-гейта, без эмулятора).
+    // Манифест с ComponentActivity для createComposeRule должен попасть в слитый
+    // манифест варианта — поэтому debugImplementation (юнит-тесты debug-варианта
+    // используют его слитый манифест); testImplementation не мерируется.
+    debugImplementation(libs.compose.ui.test.manifest)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
+    testImplementation(libs.robolectric)
 }
+
+// Robolectric UI-тесты требуют манифест с ComponentActivity из debugImplementation;
+// в release-варианте его нет и намеренно (не тащим тестовую активность в release-APK).
+// Юнит-тесты release-варианта дублируют debug — пропускаем.
+tasks.matching { it.name == "testReleaseUnitTest" }.configureEach { enabled = false }

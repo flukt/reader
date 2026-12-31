@@ -21,6 +21,10 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    testOptions {
+        // Robolectric (тесты Room на настоящем SQLite) требует слитые ресурсы и манифест.
+        unitTests.isIncludeAndroidResources = true
+    }
 }
 
 ksp {
@@ -47,4 +51,7 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
     testImplementation(libs.okhttp.mockwebserver)
+
+    // Robolectric: Room-тесты на настоящем SQLite внутри JVM-гейта (без эмулятора).
+    testImplementation(libs.robolectric)
 }
