@@ -32,6 +32,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          # Стадия gomobile: тулчейн + кэши Go/Gradle + gomobile (см. ci.yml).
+          target: gomobile
           load: true
           tags: reader/build:ci
           cache-from: type=gha

@@ -101,18 +101,21 @@ EOF
 COPY scripts ./scripts
 RUN ./scripts/fetch-fonts.sh || echo "WARNING: не все шрифты скачались — проверьте scripts/fetch-fonts.sh"
 
-# ---------- 3. Сборка APK ----------
-FROM deps AS build
-
+# ---------- 3. gomobile для AAR каталогов ----------
 # gomobile для сборки AAR каталогов (catalog-go); бинарь go install кладёт в ~/go/bin.
 # init обязателен (создаёт $GOPATH/pkg/gomobile), но внутри ставит gobind@latest —
 # поэтому после него переустанавливаем запиненный gobind.
-# Слой намеренно до COPY . . — не зависит от исходников и кэшируется между сборками.
+# Отдельная стадия: CI (target: gomobile) использует образ с тулчейном и gomobile
+# без тяжёлого assembleDebug — слои кэшируются между коммитами (здесь нет COPY . .).
+FROM deps AS gomobile
 ENV PATH="/root/go/bin:${PATH}"
 ARG GOMOBILE_VERSION
 RUN go install "golang.org/x/mobile/cmd/gomobile@${GOMOBILE_VERSION}" \
  && gomobile init \
  && go install "golang.org/x/mobile/cmd/gobind@${GOMOBILE_VERSION}"
+
+# ---------- 4. Сборка APK ----------
+FROM gomobile AS build
 
 COPY . .
 
@@ -135,7 +138,7 @@ RUN --mount=type=cache,target=/root/.ccache \
     --mount=type=cache,target=/tmp/reader-fetchcontent \
     ./gradlew --no-daemon assembleDebug
 
-# ---------- 4. Тесты: Kotlin unit-тесты + Go-тесты, гейт покрытия Kover ----------
+# ---------- 5. Тесты: Kotlin unit-тесты + Go-тесты, гейт покрытия Kover ----------
 # `test` покрывает и Android-модули (юнит-тесты debug-варианта; у UI-фичей release-
 # юнит-тесты отключены — манифест с ComponentActivity для Robolectric только в debug),
 # и чистые JVM-модули.
@@ -149,7 +152,7 @@ RUN --mount=type=cache,target=/root/.ccache \
     ./gradlew --no-daemon --continue test koverVerify \
  && cd catalog-go && go vet ./... && go test -race -coverprofile=coverage.out ./...
 
-# ---------- 5. Артефакты ----------
+# ---------- 6. Артефакты ----------
 FROM toolchain AS artifacts
 WORKDIR /src
 COPY --from=build /src/app/build/outputs/apk/ /apk/

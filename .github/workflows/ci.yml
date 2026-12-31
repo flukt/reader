@@ -31,6 +31,9 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          # Стадия gomobile: тулчейн + кэши Go/Gradle + gomobile, без COPY исходников
+          # и тяжёлого assembleDebug — слои образа кэшируются между коммитами.
+          target: gomobile
           load: true
           tags: reader/build:ci
           cache-from: type=gha
