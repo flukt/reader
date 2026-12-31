@@ -102,7 +102,7 @@ private fun ReaderNavHost(fontFamilyId: String, fontScale: Float) {
             modifier = Modifier.padding(innerPadding),
         ) {
             composable(ROUTE_LIBRARY) {
-                LibraryScreen(onOpenBook = { bookId -> navController.navigate("reader/$bookId") })
+                LibraryScreen(onOpenBook = { bookId -> navController.navigate(ReaderRoutes.routeFor(bookId)) })
             }
             composable(ROUTE_CATALOG) {
                 CatalogScreen()
@@ -114,7 +114,7 @@ private fun ReaderNavHost(fontFamilyId: String, fontScale: Float) {
                 SettingsScreen(aiAvailable = FlavorFlags.aiAvailable)
             }
             composable(ROUTE_READER) { entry ->
-                val bookId = entry.arguments?.getString("bookId").orEmpty()
+                val bookId = ReaderRoutes.bookIdFrom(entry.arguments?.getString("bookId").orEmpty())
                 ReaderScreen(
                     bookId = bookId,
                     onBack = { navController.popBackStack() },
