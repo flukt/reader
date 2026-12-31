@@ -1,0 +1,66 @@
+name: Release
+
+# По тегу вида v0.0.1: сборка подписанного APK (флейвор full, arm64)
+# и публикация GitHub Release с ассетом.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore dependency caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/reader-gradle
+            ~/.cache/reader-m2
+            ~/.cache/reader-fetchcontent
+            ~/.cache/reader-ccache
+          key: reader-deps-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts', 'catalog-go/go.mod', 'Dockerfile') }}
+          restore-keys: |
+            reader-deps-${{ runner.os }}-
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: reader/build:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Шрифты и нативные .so sherpa-onnx + модель TTS не в git (см. .gitignore) —
+      # восстанавливаются скриптами; без них full-сборка теряет bundled-шрифты и озвучку.
+      - name: Build signed APK (full, arm64)
+        env:
+          READER_KEYSTORE_BASE64: ${{ secrets.READER_KEYSTORE_BASE64 }}
+          READER_KEYSTORE_PASSWORD: ${{ secrets.READER_KEYSTORE_PASSWORD }}
+          READER_KEY_ALIAS: ${{ secrets.READER_KEY_ALIAS }}
+        run: |
+          mkdir -p ~/.cache/reader-gradle ~/.cache/reader-m2 ~/.cache/reader-fetchcontent ~/.cache/reader-ccache
+          docker run --rm --network=host --memory=4g \
+            -v "$PWD:/src" \
+            -v "$HOME/.cache/reader-gradle:/root/.gradle" \
+            -v "$HOME/.cache/reader-m2:/root/.m2" \
+            -v "$HOME/.cache/reader-fetchcontent:/tmp/reader-fetchcontent" \
+            -v "$HOME/.cache/reader-ccache:/root/.ccache" \
+            -e READER_KEYSTORE_BASE64 -e READER_KEYSTORE_PASSWORD -e READER_KEY_ALIAS \
+            -w /src reader/build:ci \
+            sh -c './scripts/fetch-fonts.sh && ./scripts/fetch-sherpa.sh && ./gradlew --no-daemon --max-workers=2 --no-parallel assembleFullRelease -PreaderAbi=arm64-v8a'
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            app/build/outputs/apk/full/release/*.apk \
+            --title "Reader $GITHUB_REF_NAME" \
+            --generate-notes

@@ -1,9 +1,27 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
+}
+
+// Подпись release: keystore из base64-переменной окружения READER_KEYSTORE_BASE64 (CI)
+// или из файла -PreaderKeystoreFile=<путь> (локально). Пароль — READER_KEYSTORE_PASSWORD,
+// алиас — READER_KEY_ALIAS (по умолчанию "reader"). Без них release собирается
+// debug-подписью: sideload-тесты не ломаются, но для публикации нужен настоящий keystore.
+val releaseKeystore: File? = run {
+    val base64 = providers.environmentVariable("READER_KEYSTORE_BASE64").orNull
+    if (base64 != null) {
+        val decoded = layout.buildDirectory.file("keystore/reader-release.jks").get().asFile
+        decoded.parentFile.mkdirs()
+        decoded.writeBytes(Base64.getDecoder().decode(base64))
+        decoded
+    } else {
+        providers.gradleProperty("readerKeystoreFile").orNull?.let(::File)?.takeIf { it.isFile }
+    }
 }
 
 android {
@@ -15,7 +33,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0-skeleton"
+        versionName = "0.0.1"
     }
 
     // Флейворы ИИ: lite — лёгкая сборка без локальной нейросети,
@@ -31,10 +49,26 @@ android {
         }
     }
 
+    if (releaseKeystore != null) {
+        signingConfigs {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("READER_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("READER_KEY_ALIAS") ?: "reader"
+                keyPassword = System.getenv("READER_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = if (releaseKeystore != null) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -102,6 +136,15 @@ val gomobileBind = tasks.register("gomobileBind", Exec::class.java) {
 // Все компиляции Kotlin (включая unit-тесты) требуют сгенерированный AAR.
 tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
     dependsOn(gomobileBind)
+}
+
+// Задачи AGP «collect<Variant>Dependencies» тоже читают AAR из libs/; без явной
+// связи Gradle-валидация роняет release-сборку («uses output without declaring
+// dependency»). Связываем по имени — класс задачи внутренний, по типу не поймать.
+tasks.configureEach {
+    if (name.startsWith("collect") && name.endsWith("Dependencies")) {
+        dependsOn(gomobileBind)
+    }
 }
 
 dependencies {

@@ -1,0 +1,53 @@
+name: CI
+
+# Гейт на push в main и pull request: тот же Docker-образ, что и локально
+# (JDK 17 + Go + Android SDK/NDK), — Kotlin-тесты с Kover-гейтом и Go-тесты.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Кэши зависимостей монтируются в контейнер: Gradle, android-all jar
+      # Robolectric (~/.m2), FetchContent (llama.cpp).
+      - name: Restore dependency caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/reader-gradle
+            ~/.cache/reader-m2
+            ~/.cache/reader-fetchcontent
+          key: reader-deps-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/*.gradle.kts', 'catalog-go/go.mod', 'Dockerfile') }}
+          restore-keys: |
+            reader-deps-${{ runner.os }}-
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: reader/build:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Kotlin tests + coverage gate
+        run: |
+          mkdir -p ~/.cache/reader-gradle ~/.cache/reader-m2 ~/.cache/reader-fetchcontent
+          docker run --rm --network=host --memory=4g \
+            -v "$PWD:/src" \
+            -v "$HOME/.cache/reader-gradle:/root/.gradle" \
+            -v "$HOME/.cache/reader-m2:/root/.m2" \
+            -v "$HOME/.cache/reader-fetchcontent:/tmp/reader-fetchcontent" \
+            -w /src reader/build:ci \
+            ./gradlew --no-daemon --max-workers=2 --no-parallel test koverVerify
+
+      - name: Go vet + tests
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src/catalog-go reader/build:ci \
+            sh -c 'go vet ./... && go test ./...'
