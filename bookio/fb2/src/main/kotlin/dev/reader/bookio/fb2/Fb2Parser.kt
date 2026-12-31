@@ -19,7 +19,7 @@ class Fb2Parser : BookParser {
                     if (href.startsWith("#") || href.startsWith("data:")) null
                     else runCatching { File(file.parentFile, href).readBytes() }.getOrNull()
                 }
-                Fb2DocumentParser.parse(file.readText(), externalImageReader)
+                Fb2DocumentParser.parse(Fb2XmlReader.read(file), externalImageReader)
             }
             is BookSource.ContentUri ->
                 // SAF-книги приложение копирует в кэш до парсинга (ContentUriCache в app);
@@ -30,7 +30,7 @@ class Fb2Parser : BookParser {
 
     override fun parseMetadata(source: BookSource): BookDocument {
         return when (source) {
-            is BookSource.FilePath -> Fb2DocumentParser.parseMetadata(File(source.path).readText())
+            is BookSource.FilePath -> Fb2DocumentParser.parseMetadata(Fb2XmlReader.read(File(source.path)))
             is BookSource.ContentUri ->
                 throw UnsupportedOperationException("FB2 из content-URI: ожидается путь к файлу (кэш SAF)")
         }
