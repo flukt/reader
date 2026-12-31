@@ -6,6 +6,7 @@ Android-читалка: Kotlin + Compose (MVVM), Go-слой поиска по �
 - [ADR 0001 — собственный движок рендеринга EPUB/FB2](adr/0001-rendering-engine.md)
 - [ADR 0002 — интеграция Go через gomobile bind](adr/0002-go-integration.md)
 - [ADR 0003 — LLM: локальная + удалённая, ленивая загрузка](adr/0003-llm-integration.md)
+- [ADR 0004 — sherpa-onnx TTS: модель MMS-rus (CC-BY-NC)](adr/0004-sherpa-tts.md)
 
 ## Слои и зависимости
 
@@ -17,6 +18,7 @@ Android-читалка: Kotlin + Compose (MVVM), Go-слой поиска по �
             └───────┬───────┴───────┬───────┴───────┬───────┴───────┬───────┘                        │
                     ▼               ▼               ▼                                             │
               core:domain ◄── core:data      bookio:api ◄── bookio:{epub,fb2,pdf,djvu}            │
+                    ▲               ▲                 ai:tts-api ◄── ai:sherpa-tts (full)         │
                     ▲               ▲                                          ai:api ◄── ai:local-llama (full)
                     │               │                                                     ▲
               catalog-go (Go) ── app/catalog/GoCatalogBackend ──────────────────────────────┘
@@ -60,6 +62,34 @@ Android-читалка: Kotlin + Compose (MVVM), Go-слой поиска по �
 `BundledFonts` (OFL-шрифты из res/font, скачиваются `scripts/fetch-fonts.sh`; основной
 шрифт книги — JetBrainsMono Nerd Font; мягкий откат на системный шрифт)
 + импорт пользовательских шрифтов через SAF (TODO).
+
+## Читалка: оглавление, выделение, заметки, перевод, озвучка
+
+Возможности поверх рендеринга (всё — в `feature/reader` + `ReaderViewModel`):
+
+- **Оглавление**: кнопка в TopAppBar → `ModalBottomSheet` со списком глав
+  (`ChapterSummary`); переход — `onChapterSelected` (перезапуск пагинации главы).
+- **Выделение текста**: долгий тап по блоку → `TapResolver.charOffset/pointInBlock` →
+  `wordRangeAt` (границы слова по Unicode-буквам/цифрам; на пунктуации — ближайшее
+  слово). Состояние — `ActiveSelection(placedIndex, TextSelection)`; `SelectionOverlay`
+  рисует перетаскиваемые маркеры начала/конца (drag-снимок позиции на старте жеста)
+  и контекстную панель «Копировать / Заметка / Перевод».
+- **Заметки к книге**: `Note(id, bookId, chapterIndex, quotedText, text, createdAtEpochMs)`
+  + порт `NoteRepository` (реализация — Room v2, миграция `MIGRATION_1_2`). UI: иконка
+  со счётчиком в TopAppBar, `NotesSheet` (переход к цитате), `NoteDialog` из выделения.
+- **Перевод**: при `aiEnabled=true` контекстное меню показывает «Перевод» → LLM-стриминг
+  (`translationPrompt`: целевой язык из настроек, дефолт `ru`; исходный определяет модель)
+  в `TranslationDialog` с копированием. Провайдер создаётся лениво, при выключении ИИ — unload.
+- **Озвучка главы (TTS)**: порт синтеза речи — `ai/tts-api` (`SpeechSynthesizer`,
+  `UtteranceListener`, `SpeechSynthesizerFactory`); чистая логика в `feature/reader/tts`:
+  `splitSentenceRanges`/`buildChapterSentences` (границы предложений ru/en, только
+  текстовые блоки) и `TtsSession` (очередь предложений, колбэки завершения, игнор
+  устаревших колбэков). VM: старт/стоп, автоперелистывание страницы под зачитываемое
+  предложение, подсветка диапазона (`ttsHighlight`: жирный + другой цвет; выделение
+  приоритетнее), остановка при смене главы/выключении ИИ/`onCleared`.
+  Реализации: системный `TextToSpeech` (app, очередь фраз до асинхронной инициализации)
+  и sherpa-onnx MMS-rus (`ai/sherpa-tts`, только full; ADR 0004). Меню выбора движка —
+  в TopAppBar; список движков из фабрики (пустой — кнопка скрыта).
 
 ## Настройки (`feature/settings`)
 
@@ -120,11 +150,11 @@ GGML_OPENMP=OFF — libomp.so не упаковывается в APK). Толь�
 
 ## Данные
 
-- Room (`core/data`): таблица books (авторы — JSON-массив; FTS/нормализация — TODO).
-  Фильтрация/сортировка библиотеки — чистые функции домена (`LibrarySorting.kt`),
-  покрытые тестами без эмулятора.
-- DataStore: настройки (тема, шрифт, масштаб, флаги ИИ, overrides базовых URL каталогов —
-  JSON-строка, т.к. DataStore не имеет map-ключей).
+- Room (`core/data`): таблицы books (авторы — JSON-массив; FTS/нормализация — TODO)
+  и notes (v2, миграция `MIGRATION_1_2`). Фильтрация/сортировка библиотеки — чистые
+  функции домена (`LibrarySorting.kt`), покрытые тестами без эмулятора.
+- DataStore: настройки (тема, шрифт, масштаб, флаги ИИ, целевой язык перевода,
+  overrides базовых URL каталогов — JSON-строка, т.к. DataStore не имеет map-ключей).
 - SAF-импорт: файлы внешних источников → `ImportBookUseCase` (локация = URI/путь).
   Книги с content-URI при открытии копируются в кэш приложения (`ContentUriCache`, app):
   парсеры и рендереры получают обычный файл; повторное открытие поток не перечитывает.
