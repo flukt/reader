@@ -21,6 +21,11 @@ import org.jsoup.parser.Parser
  *  - инлайновые <aside epub:type="footnote"> и ссылки <a epub:type="noteref" href="#id">;
  *  - endnotes-разделы с элементами epub:type="endnote"/"note".
  *
+ * Границы глав берутся из оглавления книги: EPUB 3 — nav-документ манифеста
+ * (properties="nav"), EPUB 2 — NCX из атрибута toc у <spine>; записи TOC
+ * разрешаются в (spine-файл, блок) и режут поток глав. Нет TOC или не больше
+ * одной валидной границы — fallback: одна глава на spine-элемент.
+ *
  * Изображения извлекаются байтами (ресурсы архива) + размеры из заголовка;
  * таблицы <table> разбираются в [Block.Table]. CSS — прагматичный сабсет
  * (ADR 0001, graceful degradation): простые селекторы (тег, .class, tag.class),
@@ -41,23 +46,33 @@ internal class EpubDocumentParser(private val archive: EpubArchive) {
         val opfDir = opfPath.substringBeforeLast('/', "")
         val linkedCss = collectLinkedCss(manifest, opfDir)
 
-        val chapters = mutableListOf<Chapter>()
-        val footnotes = mutableMapOf<String, Footnote>()
+        // Границы глав из оглавления; якоря (#fragment) собираем по файлам для обхода блоков.
+        val toc = parseToc(opf, manifest, opfDir)
+        val anchorsByPath = mutableMapOf<String, MutableSet<String>>()
+        toc.forEach { entry ->
+            val fragment = entry.href.substringAfter('#', "")
+            if (fragment.isNotBlank()) {
+                anchorsByPath.getOrPut(resolveHref(opfDir, entry.href)) { mutableSetOf() } += fragment
+            }
+        }
 
-        spineOrder.forEachIndexed { index, idref ->
-            val item = manifest[idref] ?: return@forEachIndexed
+        val files = mutableListOf<SpineFile>()
+        spineOrder.forEach { idref ->
+            val item = manifest[idref] ?: return@forEach
             val mediaType = item.attr("media-type").lowercase()
             val href = item.attr("href")
             val isXhtml = mediaType.contains("xhtml") || href.endsWith(".xhtml") || href.endsWith(".html") ||
                 href.endsWith(".htm")
-            if (!isXhtml) return@forEachIndexed
+            if (!isXhtml) return@forEach
 
             val chapterPath = resolveHref(opfDir, href)
-            val html = archive.readText(chapterPath) ?: return@forEachIndexed
-            val (chapter, chapterFootnotes) = parseChapter("ch-$index", chapterPath, html, linkedCss)
-            chapters += chapter
-            footnotes.putAll(chapterFootnotes)
+            val html = archive.readText(chapterPath) ?: return@forEach
+            files += parseSpineFile(chapterPath, html, linkedCss, anchorsByPath[chapterPath] ?: emptySet())
         }
+
+        val chapters = splitChapters(files, toc, opfDir)
+        val footnotes = mutableMapOf<String, Footnote>()
+        files.forEach { footnotes.putAll(it.footnotes) }
 
         return BookDocument(title = title, authors = authors, chapters = chapters, footnotes = footnotes)
     }
@@ -128,14 +143,14 @@ internal class EpubDocumentParser(private val archive: EpubArchive) {
 
     // ---------- Глава ----------
 
-    private fun parseChapter(
-        chapterId: String,
+    private fun parseSpineFile(
         chapterPath: String,
         html: String,
         linkedCss: CssRules,
-    ): Pair<Chapter, Map<String, Footnote>> {
+        anchors: Set<String>,
+    ): SpineFile {
         val doc = Jsoup.parse(html) // HTML-парсер: EPUB-главы — XHTML, но парсятся как HTML
-        val body = doc.body() ?: return Chapter(chapterId, null, emptyList()) to emptyMap()
+        val body = doc.body() ?: return SpineFile(chapterPath, emptyList(), emptyMap(), emptyMap())
 
         // Каскад главы: подключённые stylesheet'ы, затем <style>-блоки главы (переопределяют).
         val css = CssRules().apply {
@@ -149,21 +164,31 @@ internal class EpubDocumentParser(private val archive: EpubArchive) {
             val epubType = el.attr("epub:type").lowercase()
             val id = el.attr("id")
             if (id.isNotBlank() && (epubType.contains("footnote") || epubType.contains("endnote") || epubType == "note")) {
-                footnotes[id] = Footnote(id = id, blocks = blocksFrom(el, chapterPath, css))
+                footnotes[id] = Footnote(id = id, blocks = blocksFrom(el, chapterPath, css, emptySet()).first)
             }
         }
 
-        val blocks = blocksFrom(body, chapterPath, css)
-        val headingText = blocks.filterIsInstance<Block.Heading>().firstOrNull()?.text
-        return Chapter(chapterId, headingText, blocks) to footnotes
+        val (blocks, anchorIndex) = blocksFrom(body, chapterPath, css, anchors)
+        return SpineFile(chapterPath, blocks, anchorIndex, footnotes)
     }
 
-    private fun blocksFrom(root: Element, chapterPath: String, css: CssRules): List<Block> {
+    private fun blocksFrom(
+        root: Element,
+        chapterPath: String,
+        css: CssRules,
+        anchors: Set<String>,
+    ): Pair<List<Block>, Map<String, Int>> {
         val chapterDir = chapterPath.substringBeforeLast('/', "")
         val blocks = mutableListOf<Block>()
+        val anchorIndex = mutableMapOf<String, Int>()
 
         fun walk(el: Element) {
             for (child in el.children()) {
+                // Якорь TOC: глава начинается с первого блока этого элемента.
+                val id = child.attr("id")
+                if (id.isNotBlank() && id in anchors && !anchorIndex.containsKey(id)) {
+                    anchorIndex[id] = blocks.size
+                }
                 when (child.tagName().lowercase()) {
                     "p" -> parseParagraph(child, css)?.let { blocks += it }
                     "h1", "h2", "h3", "h4", "h5", "h6" -> {
@@ -207,8 +232,159 @@ internal class EpubDocumentParser(private val archive: EpubArchive) {
             }
         }
         walk(root)
-        return blocks
+        return blocks to anchorIndex
     }
+
+    // ---------- Оглавление (nav/NCX) и границы глав ----------
+
+    /** Запись оглавления: заголовок и href (может содержать #фрагмент). */
+    private data class TocEntry(val title: String, val href: String)
+
+    /** Разобранный spine-файл: блоки + позиции якорей TOC-фрагментов. */
+    private data class SpineFile(
+        val path: String,
+        val blocks: List<Block>,
+        val anchors: Map<String, Int>,
+        val footnotes: Map<String, Footnote>,
+    )
+
+    /**
+     * Оглавление плоским списком в порядке документа. EPUB 3 — nav-документ манифеста
+     * (properties="nav"); EPUB 2 — NCX из атрибута toc у <spine>. Пустой список, если нет.
+     */
+    private fun parseToc(opf: Element, manifest: Map<String, Element>, opfDir: String): List<TocEntry> {
+        val navItem = manifest.values.firstOrNull { item ->
+            item.attr("properties").split(WHITESPACE_RE).contains("nav")
+        }
+        if (navItem != null) {
+            archive.readText(resolveHref(opfDir, navItem.attr("href")))?.let { html ->
+                val entries = parseNavDocument(html)
+                if (entries.isNotEmpty()) return entries
+            }
+        }
+        val ncxId = opf.getAllElements()
+            .firstOrNull { it.tagName() == "spine" || it.tagName().endsWith(":spine") }
+            ?.attr("toc")
+        if (!ncxId.isNullOrBlank()) {
+            val item = manifest[ncxId]
+            if (item != null) {
+                archive.readText(resolveHref(opfDir, item.attr("href")))?.let { xml ->
+                    val entries = parseNcx(xml)
+                    if (entries.isNotEmpty()) return entries
+                }
+            }
+        }
+        return emptyList()
+    }
+
+    private fun parseNavDocument(html: String): List<TocEntry> {
+        val doc = Jsoup.parse(html)
+        val nav = doc.getAllElements().firstOrNull { el ->
+            el.tagName().equals("nav", true) && el.attr("epub:type").contains("toc")
+        } ?: doc.getAllElements().firstOrNull { it.tagName().equals("nav", true) } ?: return emptyList()
+        val entries = mutableListOf<TocEntry>()
+        nav.children().filter { it.tagName().equals("ol", true) }.forEach { collectNavEntries(it, entries) }
+        return entries
+    }
+
+    /** Pre-order обход <li> в <ol>: своя ссылка, затем вложенный список. */
+    private fun collectNavEntries(ol: Element, out: MutableList<TocEntry>) {
+        ol.children().filter { it.tagName().equals("li", true) }.forEach { li ->
+            val link = li.getAllElements().firstOrNull { it.tagName().equals("a", true) }
+            if (link != null) out += TocEntry(link.text().trim(), link.attr("href"))
+            li.children().filter { it.tagName().equals("ol", true) }.forEach { collectNavEntries(it, out) }
+        }
+    }
+
+    private fun parseNcx(xml: String): List<TocEntry> {
+        val doc = Jsoup.parse(xml, "", Parser.xmlParser())
+        val navMap = doc.getAllElements().firstOrNull { it.tagName().equals("navmap", true) } ?: return emptyList()
+        val entries = mutableListOf<TocEntry>()
+        collectNcxPoints(navMap.children().filter { it.tagName().equals("navpoint", true) }, entries)
+        return entries
+    }
+
+    private fun collectNcxPoints(points: List<Element>, out: MutableList<TocEntry>) {
+        points.forEach { point ->
+            val label = point.children().firstOrNull { it.tagName().equals("navlabel", true) }
+                ?.children()?.firstOrNull { it.tagName().equals("text", true) }
+            val content = point.children().firstOrNull { it.tagName().equals("content", true) }
+            if (content != null) out += TocEntry(label?.text()?.trim().orEmpty(), content.attr("src"))
+            collectNcxPoints(point.children().filter { it.tagName().equals("navpoint", true) }, out)
+        }
+    }
+
+    /**
+     * Главы по границам TOC: записи разрешаются в (spine-файл, индекс блока) и сортируются
+     * по позиции; глава — сегмент между соседними границами. Записи с неразрешённым
+     * фрагментом пропускаются; валидных границ нет — fallback на spine.
+     */
+    private fun splitChapters(files: List<SpineFile>, toc: List<TocEntry>, opfDir: String): List<Chapter> {
+        if (toc.isEmpty()) return spineChapters(files)
+        val pathIndex = files.withIndex().associate { (index, file) -> file.path to index }
+
+        data class Boundary(val fileIndex: Int, val blockIndex: Int, val title: String?)
+
+        val boundaries = mutableListOf<Boundary>()
+        val seen = mutableSetOf<Pair<Int, Int>>()
+        toc.forEach { entry ->
+            val fileIndex = pathIndex[resolveHref(opfDir, entry.href)] ?: return@forEach
+            val fragment = entry.href.substringAfter('#', "")
+            val blockIndex = if (fragment.isBlank()) 0 else files[fileIndex].anchors[fragment] ?: return@forEach
+            if (seen.add(fileIndex to blockIndex)) {
+                boundaries += Boundary(fileIndex, blockIndex, entry.title.ifBlank { null })
+            }
+        }
+        // TOC даёт не больше одной границы — дробление бессмысленно (вся книга в одну
+        // главу), fallback на spine: так для книг с бедным оглавлением сохраняется
+        // навигация по файлам.
+        if (boundaries.size <= 1) return spineChapters(files)
+        boundaries.sortWith(compareBy({ it.fileIndex }, { it.blockIndex }))
+
+        val chapters = mutableListOf<Chapter>()
+        var cursorFile = 0
+        var cursorBlock = 0
+        var cursorTitle: String? = null
+        fun addSegment(title: String?, blocks: List<Block>) {
+            // Пустые сегменты (граница в начале файла) главами не считаем.
+            if (blocks.isEmpty()) return
+            chapters += Chapter("ch-${chapters.size}", title ?: headingOf(blocks), blocks)
+        }
+        boundaries.forEach { boundary ->
+            addSegment(cursorTitle, collectBlocks(files, cursorFile, cursorBlock, boundary.fileIndex, boundary.blockIndex))
+            cursorFile = boundary.fileIndex
+            cursorBlock = boundary.blockIndex
+            cursorTitle = boundary.title
+        }
+        // Хвост: от курсора до конца последнего файла.
+        val last = files.lastIndex
+        addSegment(cursorTitle, collectBlocks(files, cursorFile, cursorBlock, last, files[last].blocks.size))
+        return chapters.ifEmpty { spineChapters(files) }
+    }
+
+    /** Склейка блоков из [fromFile, fromBlock) в [toFile, toBlock). */
+    private fun collectBlocks(
+        files: List<SpineFile>,
+        fromFile: Int,
+        fromBlock: Int,
+        toFile: Int,
+        toBlock: Int,
+    ): List<Block> {
+        val result = mutableListOf<Block>()
+        for (i in fromFile..toFile) {
+            val blocks = files[i].blocks
+            val start = if (i == fromFile) fromBlock else 0
+            val end = if (i == toFile) toBlock else blocks.size
+            if (start < end) result += blocks.subList(start, end.coerceAtMost(blocks.size))
+        }
+        return result
+    }
+
+    /** Fallback: одна глава на spine-файл, заголовок — из первого heading. */
+    private fun spineChapters(files: List<SpineFile>): List<Chapter> =
+        files.mapIndexed { index, file -> Chapter("ch-$index", headingOf(file.blocks), file.blocks) }
+
+    private fun headingOf(blocks: List<Block>): String? = blocks.filterIsInstance<Block.Heading>().firstOrNull()?.text
 
     // ---------- Таблицы ----------
 
@@ -352,6 +528,9 @@ internal class EpubDocumentParser(private val archive: EpubArchive) {
 
     companion object {
         const val CONTAINER_PATH = "META-INF/container.xml"
+
+        /** Разделитель значений атрибутов OPF (properties и т.п.). */
+        private val WHITESPACE_RE = Regex("\\s+")
 
         /** Базовый размер шрифта для px-значений CSS (дефолт браузера). */
         const val CSS_BASE_FONT_SIZE_PX = 16f

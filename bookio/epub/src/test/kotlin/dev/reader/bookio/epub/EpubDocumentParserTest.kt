@@ -321,6 +321,227 @@ class EpubDocumentParserTest {
         assertEquals(false, allText.contains("text-align"))
     }
 
+    // ---------- границы глав из оглавления (nav/NCX) ----------
+
+    /** EPUB с заданным OPF и текстовыми записями архива. */
+    private fun parseEpub(opf: String, entries: Map<String, String>): BookDocument {
+        val archive = object : EpubArchive {
+            private val all = mapOf(
+                "META-INF/container.xml" to containerXml,
+                "OEBPS/content.opf" to opf,
+            ) + entries
+
+            override fun readText(path: String): String? = all[path]
+            override fun readBytes(path: String): ByteArray? = null
+        }
+        return EpubDocumentParser(archive).parse()
+    }
+
+    private val navOpf = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+          <metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">t</dc:title></metadata>
+          <manifest>
+            <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+            <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+          </manifest>
+          <spine><itemref idref="ch1"/></spine>
+        </package>
+    """.trimIndent()
+
+    private fun textOf(chapter: Chapter): String = chapter.blocks
+        .filterIsInstance<Block.Text>()
+        .joinToString(" ") { block -> block.spans.joinToString("") { span -> span.text } }
+
+    @Test
+    fun `epub3 nav splits one file into chapters by anchors`() {
+        val doc = parseEpub(
+            navOpf,
+            mapOf(
+                "OEBPS/nav.xhtml" to """
+                    <html><body><nav epub:type="toc"><ol>
+                      <li><a href="chapter1.xhtml#s1">Часть 1</a>
+                        <ol><li><a href="chapter1.xhtml#s2">Часть 2</a></li></ol>
+                      </li>
+                    </ol></nav></body></html>
+                """.trimIndent(),
+                "OEBPS/chapter1.xhtml" to """
+                    <html><body>
+                      <section id="s1"><h2>Один</h2><p>a</p></section>
+                      <section id="s2"><h2>Два</h2><p>b</p></section>
+                    </body></html>
+                """.trimIndent(),
+            ),
+        )
+
+        // Вложенная TOC — pre-order: обе записи стали границами одного файла.
+        assertEquals(listOf("Часть 1", "Часть 2"), doc.chapters.map { it.title })
+        assertEquals("a", textOf(doc.chapters[0]))
+        assertEquals("b", textOf(doc.chapters[1]))
+    }
+
+    @Test
+    fun `content before first toc entry becomes its own chapter`() {
+        val opf = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+              <metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">t</dc:title></metadata>
+              <manifest>
+                <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+                <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+                <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+              </manifest>
+              <spine><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+            </package>
+        """.trimIndent()
+        val doc = parseEpub(
+            opf,
+            mapOf(
+                "OEBPS/nav.xhtml" to """
+                    <html><body><nav epub:type="toc"><ol>
+                      <li><a href="chapter1.xhtml#s2">Часть 2</a></li>
+                      <li><a href="chapter2.xhtml">Вторая</a></li>
+                    </ol></nav></body></html>
+                """.trimIndent(),
+                "OEBPS/chapter1.xhtml" to """
+                    <html><body>
+                      <div id="s1"><p>Преамбула</p></div>
+                      <div id="s2"><p>Середина</p></div>
+                    </body></html>
+                """.trimIndent(),
+                "OEBPS/chapter2.xhtml" to "<html><body><p>Тело</p></body></html>",
+            ),
+        )
+
+        // До первой границы TOC — отдельная глава (заголовок из heading, нет — null).
+        assertEquals(listOf(null, "Часть 2", "Вторая"), doc.chapters.map { it.title })
+        assertEquals("Преамбула", textOf(doc.chapters[0]))
+        assertEquals("Середина", textOf(doc.chapters[1]))
+        assertEquals("Тело", textOf(doc.chapters[2]))
+    }
+
+    @Test
+    fun `single toc entry falls back to spine chapters`() {
+        // Бедное оглавление (одна запись, как у реальных EPUB с stub-NCX):
+        // дробление в одну главу хуже — главы по spine-файлам.
+        val opf = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+              <metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">t</dc:title></metadata>
+              <manifest>
+                <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+                <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+                <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+              </manifest>
+              <spine><itemref idref="ch1"/><itemref idref="ch2"/></spine>
+            </package>
+        """.trimIndent()
+        val doc = parseEpub(
+            opf,
+            mapOf(
+                "OEBPS/nav.xhtml" to """
+                    <html><body><nav epub:type="toc"><ol>
+                      <li><a href="chapter1.xhtml">Start</a></li>
+                    </ol></nav></body></html>
+                """.trimIndent(),
+                "OEBPS/chapter1.xhtml" to "<html><body><p>Первый</p></body></html>",
+                "OEBPS/chapter2.xhtml" to "<html><body><p>Второй</p></body></html>",
+            ),
+        )
+
+        // TOC-путь дал бы одну главу «Start»; fallback даёт две spine-главы.
+        assertEquals(listOf(null, null), doc.chapters.map { it.title })
+        assertEquals("Первый", textOf(doc.chapters[0]))
+        assertEquals("Второй", textOf(doc.chapters[1]))
+    }
+
+    private val ncxOpf = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+          <metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">t</dc:title></metadata>
+          <manifest>
+            <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+            <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+          </manifest>
+          <spine toc="ncx"><itemref idref="ch1"/></spine>
+        </package>
+    """.trimIndent()
+
+    @Test
+    fun `epub2 ncx splits chapters by navpoints`() {
+        val doc = parseEpub(
+            ncxOpf,
+            mapOf(
+                "OEBPS/toc.ncx" to """
+                    <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+                      <navMap>
+                        <navPoint id="n1">
+                          <navLabel><text>Глава 1</text></navLabel>
+                          <content src="chapter1.xhtml#s1"/>
+                        </navPoint>
+                        <navPoint id="n2">
+                          <navLabel><text>Глава 2</text></navLabel>
+                          <content src="chapter1.xhtml#s2"/>
+                        </navPoint>
+                      </navMap>
+                    </ncx>
+                """.trimIndent(),
+                "OEBPS/chapter1.xhtml" to """
+                    <html><body>
+                      <div id="s1"><p>a</p></div>
+                      <div id="s2"><p>b</p></div>
+                    </body></html>
+                """.trimIndent(),
+            ),
+        )
+
+        assertEquals(listOf("Глава 1", "Глава 2"), doc.chapters.map { it.title })
+        assertEquals("a", textOf(doc.chapters[0]))
+        assertEquals("b", textOf(doc.chapters[1]))
+    }
+
+    @Test
+    fun `toc entry with missing fragment is skipped`() {
+        val doc = parseEpub(
+            navOpf,
+            mapOf(
+                "OEBPS/nav.xhtml" to """
+                    <html><body><nav epub:type="toc"><ol>
+                      <li><a href="chapter1.xhtml#nope">Призрак</a></li>
+                    </ol></nav></body></html>
+                """.trimIndent(),
+                "OEBPS/chapter1.xhtml" to "<html><body><p>Текст</p></body></html>",
+            ),
+        )
+
+        // Валидных границ нет — fallback на spine.
+        assertEquals(1, doc.chapters.size)
+        assertNull(doc.chapters[0].title)
+    }
+
+    @Test
+    fun `nav without toc type is still used`() {
+        val doc = parseEpub(
+            navOpf,
+            mapOf(
+                "OEBPS/nav.xhtml" to """
+                    <html><body><nav><ol>
+                      <li><a href="chapter1.xhtml#s1">Первая</a></li>
+                      <li><a href="chapter1.xhtml#s2">Вторая</a></li>
+                    </ol></nav></body></html>
+                """.trimIndent(),
+                "OEBPS/chapter1.xhtml" to """
+                    <html><body>
+                      <section id="s1"><p>a</p></section>
+                      <section id="s2"><p>b</p></section>
+                    </body></html>
+                """.trimIndent(),
+            ),
+        )
+
+        assertEquals(listOf("Первая", "Вторая"), doc.chapters.map { it.title })
+    }
+
     /** Парсит главу с минимальным OPF без манифеста картинок/CSS. */
     private fun parseChapterOnly(chapterHtml: String): BookDocument {
         val opf = """
