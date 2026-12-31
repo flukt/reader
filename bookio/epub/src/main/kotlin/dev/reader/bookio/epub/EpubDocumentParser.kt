@@ -423,7 +423,10 @@ internal class CssRules {
     }
 
     internal companion object {
-        private val RULE_RE = Regex("""([^{}]+)\{([^{}]*)}""")
+        // Закрывающая «}» экранирована: строгий движок ICU (Android 14+) не принимает
+        // одиночную «}» вне символьного класса (PatternSyntaxException), legacy-движок
+        // JVM — терпит, поэтому юнит-тесты на JVM краш не ловили.
+        private val RULE_RE = Regex("""([^{}]+)\{([^{}]*)\}""")
 
         fun parseDeclarations(text: String): Map<String, String> =
             text.split(';').mapNotNull { declaration ->
