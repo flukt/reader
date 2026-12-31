@@ -2,6 +2,7 @@ package dev.reader.feature.reader
 
 import android.graphics.Typeface
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -210,6 +212,17 @@ class ReaderScreenTest {
 
     private lateinit var noteRepository: FakeNoteRepository
     private lateinit var ttsSynthesizer: FakeTtsSynthesizer
+    private lateinit var viewModel: ReaderViewModel
+
+    // Плотность захватывается в композиции: координаты тапов считаются от полей контента (dp → px).
+    private var testDensity = 1f
+
+    /** Левое поле контента в px (ReaderTypography.MARGIN_DP × плотность). */
+    private fun marginPx(): Float = ReaderTypography.MARGIN_DP * testDensity
+
+    /** Ширина контейнера контента в px — для расчёта зон тапа. */
+    private fun contentWidthPx(): Int =
+        composeRule.onNodeWithTag(READER_CONTENT_TAG).fetchSemanticsNode().size.width
 
     // ---------- тесты ----------
 
@@ -227,9 +240,10 @@ class ReaderScreenTest {
     fun `long press selects word, tap clears selection`() {
         setScreen()
 
-        val textNode = composeRule.onNodeWithText("Текст [1] продолжение")
+        // Тапы — уровня контейнера контента; блок 0 начинается с левого поля.
+        val content = composeRule.onNodeWithTag(READER_CONTENT_TAG)
         // Долгий тап на x=18 → смещение 2 → слово «Текст» выделено.
-        textNode.performTouchInput { longClick(Offset(18f, 5f)) }
+        content.performTouchInput { longClick(Offset(marginPx() + 18f, 5f)) }
 
         // Оверлей: копирование + заметка; ИИ выключен — перевода нет.
         composeRule.onNodeWithText("Копировать").assertIsDisplayed()
@@ -237,7 +251,7 @@ class ReaderScreenTest {
         composeRule.onNodeWithText("Перевод").assertDoesNotExist()
 
         // Тап по тексту (здесь нет сноски) снимает выделение.
-        textNode.performTouchInput { click(Offset(18f, 5f)) }
+        content.performTouchInput { click(Offset(marginPx() + 18f, 5f)) }
         composeRule.onNodeWithText("Копировать").assertDoesNotExist()
     }
 
@@ -246,8 +260,9 @@ class ReaderScreenTest {
         setScreen()
 
         // x=78 → смещение 8: внутри «[1]» [6, 9) — span со ссылкой на сноску.
-        composeRule.onNodeWithText("Текст [1] продолжение")
-            .performTouchInput { click(Offset(78f, 5f)) }
+        // Сноска приоритетнее зон тапа: попап открывается вне зависимости от трети экрана.
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { click(Offset(marginPx() + 78f, 5f)) }
 
         composeRule.onNodeWithText("Сноска «[1]»").assertIsDisplayed()
         composeRule.onNodeWithText("Текст сноски.").assertIsDisplayed()
@@ -261,8 +276,8 @@ class ReaderScreenTest {
         setScreen()
 
         // Выделяем «Текст» → «Заметка» в оверлее.
-        composeRule.onNodeWithText("Текст [1] продолжение")
-            .performTouchInput { longClick(Offset(18f, 5f)) }
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { longClick(Offset(marginPx() + 18f, 5f)) }
         composeRule.onNodeWithText("Заметка").performClick()
 
         // Диалог: цитата показана; пустой ввод — «Сохранить» неактивна.
@@ -327,6 +342,89 @@ class ReaderScreenTest {
     }
 
     @Test
+    fun `center tap toggles fullscreen chrome`() {
+        // Документ без сносок: тап по центру гарантированно переключает хром,
+        // а не открывает попап (приоритет сноски не срабатывает).
+        val plainDoc = BookDocument(
+            title = "Тестовая книга",
+            chapters = listOf(
+                Chapter("ch-0", "Глава 1", listOf(Block.Text(listOf(Span("Простой текст без сносок"))))),
+            ),
+        )
+        setScreen(doc = plainDoc)
+
+        val width = contentWidthPx()
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { click(Offset(width / 2f, 5f)) }
+
+        // Полноэкранный режим: шапка и футер скрыты.
+        composeRule.onNodeWithText("← Назад").assertDoesNotExist()
+        composeRule.onNodeWithText("1 / 1").assertDoesNotExist()
+
+        // Второй тап по центру — хром вернулся.
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { click(Offset(width / 2f, 5f)) }
+        composeRule.onNodeWithText("← Назад").assertIsDisplayed()
+        composeRule.onNodeWithText("1 / 1").assertIsDisplayed()
+    }
+
+    @Test
+    fun `left and right zone taps paginate`() {
+        // 500 строк сетки — заведомо несколько страниц при любой геометрии.
+        val longDoc = BookDocument(
+            title = "Длинная книга",
+            chapters = listOf(
+                Chapter("ch-0", "Глава 1", listOf(Block.Text(listOf(Span("а".repeat(5000)))))),
+            ),
+        )
+        setScreen(doc = longDoc, measurer = GridTextMeasurer(charsPerLine = 10))
+
+        val width = contentWidthPx()
+        // Правая зона — следующая страница.
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { click(Offset(width * 0.9f, 5f)) }
+        assertEquals(1, viewModel.uiState.value.currentPageIndex)
+
+        // Левая зона — предыдущая страница.
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { click(Offset(width * 0.1f, 5f)) }
+        assertEquals(0, viewModel.uiState.value.currentPageIndex)
+    }
+
+    @Test
+    fun `chapter boundary taps switch chapters`() {
+        val twoChapters = BookDocument(
+            title = "Две главы",
+            chapters = listOf(
+                Chapter("ch-0", "Глава 1", listOf(Block.Text(listOf(Span("а".repeat(5000)))))),
+                Chapter("ch-1", "Глава 2", listOf(Block.Text(listOf(Span("Конец книги"))))),
+            ),
+        )
+        setScreen(doc = twoChapters, measurer = GridTextMeasurer(charsPerLine = 10))
+
+        val width = contentWidthPx()
+        // Подготовка: последняя страница главы 1 (детерминированно через VM).
+        while (viewModel.uiState.value.currentPageIndex < viewModel.uiState.value.pageCount - 1) {
+            viewModel.nextPage()
+        }
+        val ch0LastPage = viewModel.uiState.value.pageCount - 1
+        assertEquals(0, viewModel.uiState.value.currentChapterIndex)
+
+        // Тап справа на последней странице — начало главы 2.
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { click(Offset(width * 0.9f, 5f)) }
+        assertEquals(1, viewModel.uiState.value.currentChapterIndex)
+        assertEquals(0, viewModel.uiState.value.currentPageIndex)
+        composeRule.onNodeWithText("Конец книги").assertIsDisplayed()
+
+        // Тап слева на первой странице главы 2 — последняя страница главы 1.
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { click(Offset(width * 0.1f, 5f)) }
+        assertEquals(0, viewModel.uiState.value.currentChapterIndex)
+        assertEquals(ch0LastPage, viewModel.uiState.value.currentPageIndex)
+    }
+
+    @Test
     fun `tts menu starts and stops speech`() {
         setScreen(settings = ReaderSettings(aiEnabled = true))
 
@@ -352,8 +450,8 @@ class ReaderScreenTest {
         )
 
         // Выделяем слово → «Перевод» (ИИ включён).
-        composeRule.onNodeWithText("Текст [1] продолжение")
-            .performTouchInput { longClick(Offset(18f, 5f)) }
+        composeRule.onNodeWithTag(READER_CONTENT_TAG)
+            .performTouchInput { longClick(Offset(marginPx() + 18f, 5f)) }
         composeRule.onNodeWithText("Перевод").performClick()
 
         // Диалог: исходная цитата и результат стриминга; копирование доступно.
@@ -383,7 +481,7 @@ class ReaderScreenTest {
     ) {
         noteRepository = FakeNoteRepository()
         ttsSynthesizer = FakeTtsSynthesizer()
-        val viewModel = ReaderViewModel(
+        viewModel = ReaderViewModel(
             bookRepository = FakeBookRepository(books),
             noteRepository = noteRepository,
             documentLoader = FakeLoader(doc),
@@ -396,6 +494,7 @@ class ReaderScreenTest {
             settingsRepository = FakeSettingsRepository(settings),
         )
         composeRule.setContent {
+            testDensity = LocalDensity.current.density
             // Id шрифта отсутствует в ресурсах → BundledFonts откатывается на Serif:
             // рендер детерминирован под Robolectric (метрики шрифта на ассерты не влияют).
             ReaderScreen(

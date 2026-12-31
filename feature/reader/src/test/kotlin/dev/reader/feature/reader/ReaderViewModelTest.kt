@@ -321,19 +321,21 @@ class ReaderViewModelTest {
         openBookWithGeometry()
 
         // Тап по блоку 0: y=30 => строка 0; x=78 => смещение 8 символов => span «[1]».
-        viewModel.onTap(placedIndex = 0, xPx = 78f, yPx = 30f)
+        viewModel.onContentTap(TapZone.CENTER, placedIndex = 0, xPx = 78f, yPx = 30f)
 
         val popup = viewModel.uiState.value.footnotePopup
         assertNotNull("ожидалась всплывающая сноска", popup)
         assertEquals("fn1", popup!!.footnote.id)
         assertEquals("[1]", popup.anchorText)
+        // Попап открыт — зона не отработала: хром не переключён.
+        assertTrue(viewModel.uiState.value.isChromeVisible)
     }
 
     @Test
     fun `tap on plain text does not open popup`() = runTest {
         openBookWithGeometry()
 
-        viewModel.onTap(placedIndex = 0, xPx = 30f, yPx = 30f) // смещение ~3 => span «Текст », без сноски
+        viewModel.onContentTap(TapZone.CENTER, placedIndex = 0, xPx = 30f, yPx = 30f) // смещение ~3 => span «Текст », без сноски
 
         assertNull(viewModel.uiState.value.footnotePopup)
     }
@@ -342,8 +344,8 @@ class ReaderViewModelTest {
     fun `tap outside blocks does not open popup`() = runTest {
         openBookWithGeometry()
 
-        // Индекс блока за границами страницы — тап игнорируется.
-        viewModel.onTap(placedIndex = 42, xPx = 78f, yPx = 30f)
+        // Индекс блока за границами страницы — тап игнорируется (отрабатывает зона).
+        viewModel.onContentTap(TapZone.CENTER, placedIndex = 42, xPx = 78f, yPx = 30f)
 
         assertNull(viewModel.uiState.value.footnotePopup)
     }
@@ -352,11 +354,156 @@ class ReaderViewModelTest {
     fun `dismiss footnote closes popup`() = runTest {
         openBookWithGeometry()
 
-        viewModel.onTap(placedIndex = 0, xPx = 78f, yPx = 30f)
+        viewModel.onContentTap(TapZone.CENTER, placedIndex = 0, xPx = 78f, yPx = 30f)
         assertNotNull(viewModel.uiState.value.footnotePopup)
 
         viewModel.dismissFootnote()
         assertNull(viewModel.uiState.value.footnotePopup)
+    }
+
+    @Test
+    fun `footnote tap takes priority over zones`() = runTest {
+        // Тап по span'у сноски в ПРАВОЙ зоне: открывается попап, страница не перелистывается.
+        val doc = BookDocument(
+            title = "Сноска на многостраничной главе",
+            chapters = listOf(
+                Chapter(
+                    id = "ch-0",
+                    title = "Глава 1",
+                    blocks = listOf(
+                        Block.Text(listOf(Span("Текст "), Span("[1]", footnoteId = "fn1"), Span(" продолжение"))),
+                        Block.Text(listOf(Span("в".repeat(1000)))), // 40 строк => 3 страницы.
+                    ),
+                ),
+            ),
+            footnotes = mapOf(
+                "fn1" to Footnote("fn1", listOf(Block.Text(listOf(Span("Текст сноски."))))),
+            ),
+        )
+        val vm = newViewModel(repository, doc = doc)
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        assertEquals(3, vm.uiState.value.pageCount)
+
+        vm.onContentTap(TapZone.RIGHT, placedIndex = 0, xPx = 78f, yPx = 30f)
+
+        assertNotNull("сноска приоритетнее зоны", vm.uiState.value.footnotePopup)
+        assertEquals("страница не должна перелистнуться", 0, vm.uiState.value.currentPageIndex)
+    }
+
+    @Test
+    fun `center tap toggles chrome`() = runTest {
+        openBookWithGeometry()
+
+        assertTrue(viewModel.uiState.value.isChromeVisible)
+        viewModel.onContentTap(TapZone.CENTER)
+        assertFalse(viewModel.uiState.value.isChromeVisible)
+        viewModel.onContentTap(TapZone.CENTER)
+        assertTrue(viewModel.uiState.value.isChromeVisible)
+    }
+
+    @Test
+    fun `left and right zone taps paginate`() = runTest {
+        // longDocument: 600 символов => 24 строки сетки => 2 страницы (17 строк на страницу).
+        val vm = newViewModel(repository, doc = longDocument)
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+
+        vm.onContentTap(TapZone.RIGHT)
+        assertEquals(1, vm.uiState.value.currentPageIndex)
+        vm.onContentTap(TapZone.LEFT)
+        assertEquals(0, vm.uiState.value.currentPageIndex)
+    }
+
+    // ---------- переходы между главами на границах страниц ----------
+
+    /** Две главы: глава 1 — 40 строк (3 страницы), глава 2 — 2 строки (1 страница). */
+    private val twoChapterDocument = BookDocument(
+        title = "Две главы",
+        chapters = listOf(
+            Chapter(id = "ch-0", title = "Глава 1", blocks = listOf(Block.Text(listOf(Span("а".repeat(1000)))))),
+            Chapter(id = "ch-1", title = "Глава 2", blocks = listOf(Block.Text(listOf(Span("б".repeat(50)))))),
+        ),
+    )
+
+    @Test
+    fun `last page next opens first page of next chapter`() = runTest {
+        val vm = newViewModel(repository, doc = twoChapterDocument)
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+        assertEquals(3, vm.uiState.value.pageCount)
+
+        vm.nextPage()
+        vm.nextPage() // последняя страница главы 1.
+        assertEquals(2, vm.uiState.value.currentPageIndex)
+
+        vm.nextPage() // граница: начало главы 2.
+
+        val state = vm.uiState.value
+        assertEquals(1, state.currentChapterIndex)
+        assertEquals(0, state.currentPageIndex)
+        assertEquals(1, state.pageCount)
+    }
+
+    @Test
+    fun `first page prev opens last page of previous chapter`() = runTest {
+        val vm = newViewModel(repository, doc = twoChapterDocument)
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+
+        vm.nextPage()
+        vm.nextPage() // последняя страница главы 1.
+        vm.nextPage() // глава 2, страница 0.
+        assertEquals(1, vm.uiState.value.currentChapterIndex)
+
+        vm.prevPage() // граница: последняя страница главы 1.
+
+        val state = vm.uiState.value
+        assertEquals(0, state.currentChapterIndex)
+        assertEquals(2, state.currentPageIndex)
+    }
+
+    @Test
+    fun `book boundaries do nothing`() = runTest {
+        val vm = newViewModel(repository, doc = twoChapterDocument)
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+
+        // Начало первой главы: назад листать некуда — переходов между книгами нет.
+        vm.prevPage()
+        assertEquals(0, vm.uiState.value.currentChapterIndex)
+        assertEquals(0, vm.uiState.value.currentPageIndex)
+
+        // Конец книги: глава 2 (1 страница), за последней страницей — ничего.
+        vm.nextPage()
+        vm.nextPage()
+        vm.nextPage() // граница: глава 2, страница 0.
+        vm.nextPage()
+        assertEquals(1, vm.uiState.value.currentChapterIndex)
+        assertEquals(0, vm.uiState.value.currentPageIndex)
+    }
+
+    @Test
+    fun `chapter switch stops tts`() = runTest {
+        val synthesizer = FakeTtsSynthesizer()
+        val vm = newViewModel(
+            repository,
+            doc = twoChapterDocument,
+            settingsRepo = FakeSettingsRepository(ReaderSettings(aiEnabled = true)),
+            ttsFactory = FakeTtsFactory(synthesizer),
+        )
+        vm.onBookOpened(book.id)
+        vm.onPageGeometryChanged(widthPx = 1000, heightPx = 500, density = 1f)
+
+        vm.startTts(null)
+        assertTrue(vm.uiState.value.ttsActive)
+
+        vm.nextPage()
+        vm.nextPage()
+        vm.nextPage() // граница => переход в главу 2.
+
+        assertFalse("озвучка привязана к главе", vm.uiState.value.ttsActive)
+        assertEquals(1, synthesizer.shutdownCount)
     }
 
     @Test
@@ -623,7 +770,7 @@ class ReaderViewModelTest {
         assertNotNull(viewModel.uiState.value.selection)
 
         // Тап по обычному тексту (без сноски): выделение снимается.
-        viewModel.onTap(placedIndex = 0, xPx = 30f, yPx = 5f)
+        viewModel.onContentTap(TapZone.CENTER, placedIndex = 0, xPx = 30f, yPx = 5f)
         assertNull(viewModel.uiState.value.selection)
     }
 

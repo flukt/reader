@@ -35,6 +35,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -48,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +63,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -69,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -85,6 +89,9 @@ import kotlinx.coroutines.withContext
 import kotlin.math.max
 import androidx.compose.foundation.Image as ComposeImage
 import dev.reader.bookio.api.model.TextAlign as ModelTextAlign
+
+/** TestTag контейнера контента читалки — точка отсчёта координат тапов в UI-тестах. */
+const val READER_CONTENT_TAG = "reader-content"
 
 /**
  * @param fontFamilyId шрифт текста книги из настроек (id в BundledFonts).
@@ -106,12 +113,31 @@ fun ReaderScreen(
     // Цитата для диалога добавления заметки (null — диалог закрыт).
     var noteDraftQuote by remember { mutableStateOf<String?>(null) }
 
-    // Позиции блоков на странице в координатах окна — для маркеров выделения;
-    // координаты корня вычитаются при размещении оверлея. Сброс не нужен: позиции
-    // перезаписываются колбэками размещения при каждой раскладке текущей страницы,
-    // а selection очищается при смене страницы/главы (старые индексы не читаются).
-    val blockOffsets = remember { mutableStateOf(mapOf<Int, Offset>()) }
+    // Границы блоков на странице в координатах окна — для маркеров выделения и
+    // хит-тестинга тапов. Сброс при смене страницы: индексы старой раскладки не должны
+    // попадать в хит-тест (позиции перезаписываются колбэками размещения).
+    val blockBounds = remember(state.page?.chapterId, state.currentPageIndex) {
+        mutableStateOf(mapOf<Int, Pair<Offset, IntSize>>())
+    }
     var rootWindowOffset by remember { mutableStateOf(Offset.Zero) }
+
+    // Позиция контейнера контента в координатах окна — переводит точки тапа
+    // (локальные контейнеру) в координаты окна блоков.
+    val contentWindowOffset = remember { mutableStateOf(Offset.Zero) }
+
+    /** Хит-тестинг: блок под точкой (координаты локальны контейнеру контента) и координаты, локальные блоку; null — блока нет. */
+    fun hitTestBlock(offset: Offset): Triple<Int, Float, Float>? {
+        val windowPoint = offset + contentWindowOffset.value
+        for ((index, bounds) in blockBounds.value) {
+            val (blockPos, blockSize) = bounds
+            val localX = windowPoint.x - blockPos.x
+            val localY = windowPoint.y - blockPos.y
+            if (localX >= 0f && localY >= 0f && localX < blockSize.width && localY < blockSize.height) {
+                return Triple(index, localX, localY)
+            }
+        }
+        return null
+    }
 
     LaunchedEffect(bookId) {
         viewModel.onBookOpened(bookId)
@@ -131,79 +157,118 @@ fun ReaderScreen(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            TopAppBar(
-                title = { Text(state.bookTitle, maxLines = 1) },
-                navigationIcon = {
-                    TextButton(onClick = onBack) { Text("← Назад") }
-                },
-                actions = {
-                    // Оглавление: кнопка видна для рефлоу-форматов (у фикс-форматов глав нет).
-                    if (state.chapters.isNotEmpty()) {
-                        IconButton(onClick = { showToc = true }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.List,
-                                contentDescription = "Оглавление",
-                            )
-                        }
-                    }
-                    // Заметки книги со счётчиком.
-                    BadgedBox(
-                        badge = {
-                            if (state.notes.isNotEmpty()) {
-                                Badge { Text(state.notes.size.toString()) }
-                            }
-                        },
-                    ) {
-                        IconButton(onClick = { showNotes = true }) {
-                            Icon(
-                                imageVector = Icons.Default.Create,
-                                contentDescription = "Заметки",
-                            )
-                        }
-                    }
-                    // Озвучка главы (TTS): видна при включённом ИИ и наличии движков.
-                    // Тап: идёт озвучка — остановить; иначе меню выбора движка.
-                    if (state.aiEnabled && state.ttsEngines.isNotEmpty()) {
-                        var ttsMenuExpanded by remember { mutableStateOf(false) }
-                        Box {
-                            IconButton(
-                                onClick = {
-                                    if (state.ttsActive) viewModel.stopTts() else ttsMenuExpanded = true
-                                },
-                            ) {
+            // Полноэкранный режим (тап по центральной зоне): шапка и футер скрыты,
+            // внизу страницы остаётся тонкий прогресс-бар.
+            if (state.isChromeVisible) {
+                TopAppBar(
+                    title = { Text(state.bookTitle, maxLines = 1) },
+                    navigationIcon = {
+                        TextButton(onClick = onBack) { Text("← Назад") }
+                    },
+                    actions = {
+                        // Оглавление: кнопка видна для рефлоу-форматов (у фикс-форматов глав нет).
+                        if (state.chapters.isNotEmpty()) {
+                            IconButton(onClick = { showToc = true }) {
                                 Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = if (state.ttsActive) "Остановить озвучку" else "Озвучить главу",
-                                    tint = if (state.ttsActive) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        LocalContentColor.current
-                                    },
+                                    imageVector = Icons.AutoMirrored.Filled.List,
+                                    contentDescription = "Оглавление",
                                 )
                             }
-                            DropdownMenu(
-                                expanded = ttsMenuExpanded,
-                                onDismissRequest = { ttsMenuExpanded = false },
-                            ) {
-                                state.ttsEngines.forEach { engine ->
-                                    DropdownMenuItem(
-                                        text = { Text(engine.displayName) },
-                                        onClick = {
-                                            viewModel.startTts(engine.id)
-                                            ttsMenuExpanded = false
+                        }
+                        // Заметки книги со счётчиком.
+                        BadgedBox(
+                            badge = {
+                                if (state.notes.isNotEmpty()) {
+                                    Badge { Text(state.notes.size.toString()) }
+                                }
+                            },
+                        ) {
+                            IconButton(onClick = { showNotes = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.Create,
+                                    contentDescription = "Заметки",
+                                )
+                            }
+                        }
+                        // Озвучка главы (TTS): видна при включённом ИИ и наличии движков.
+                        // Тап: идёт озвучка — остановить; иначе меню выбора движка.
+                        if (state.aiEnabled && state.ttsEngines.isNotEmpty()) {
+                            var ttsMenuExpanded by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(
+                                    onClick = {
+                                        if (state.ttsActive) viewModel.stopTts() else ttsMenuExpanded = true
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = if (state.ttsActive) "Остановить озвучку" else "Озвучить главу",
+                                        tint = if (state.ttsActive) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            LocalContentColor.current
                                         },
                                     )
                                 }
+                                DropdownMenu(
+                                    expanded = ttsMenuExpanded,
+                                    onDismissRequest = { ttsMenuExpanded = false },
+                                ) {
+                                    state.ttsEngines.forEach { engine ->
+                                        DropdownMenuItem(
+                                            text = { Text(engine.displayName) },
+                                            onClick = {
+                                                viewModel.startTts(engine.id)
+                                                ttsMenuExpanded = false
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
 
             // Контент занимает всё пространство между шапкой и навигацией. weight(1f),
             // а не fillMaxSize: в Column fillMaxSize-ребёнок забирает весь остаток места
             // и вытесняет PageControls за нижний край (нулевая высота панели навигации).
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            //
+            // Единый жестовый детектор на всю область контента (рефлоу и фикс-форматы):
+            // тап — зоны (лево/право — листание с переходами между главами, центр —
+            // полноэкранный режим; span-сноска имеет приоритет над зоной), долгий тап —
+            // выделение слова. Хит-тестинг — по границам блоков в координатах окна.
+            val contentTapHandler by rememberUpdatedState<(Offset, Int) -> Unit> { offset, widthPx ->
+                val zone = TapZones.zoneFor(offset.x, widthPx)
+                if (state.fixedMode) {
+                    viewModel.onContentTap(zone)
+                } else {
+                    val hit = hitTestBlock(offset)
+                    if (hit != null) {
+                        viewModel.onContentTap(zone, hit.first, hit.second, hit.third)
+                    } else {
+                        viewModel.onContentTap(zone)
+                    }
+                }
+            }
+            val contentLongPressHandler by rememberUpdatedState<(Offset, Int) -> Unit> { offset, _ ->
+                val hit = hitTestBlock(offset)
+                if (hit != null) viewModel.onTextLongPress(hit.first, hit.second, hit.third)
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag(READER_CONTENT_TAG)
+                    .onGloballyPositioned { contentWindowOffset.value = it.positionInWindow() }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { offset -> contentTapHandler(offset, size.width) },
+                            onLongPress = { offset -> contentLongPressHandler(offset, size.width) },
+                        )
+                    },
+            ) {
                 when {
                     state.error != null -> ErrorContent(state.error!!)
                     state.isLoading -> LoadingContent()
@@ -213,8 +278,6 @@ fun ReaderScreen(
                         widthPx = widthPx,
                         heightPx = heightPx,
                         renderPage = viewModel::renderFixedPage,
-                        onPrevTap = viewModel::prevPage,
-                        onNextTap = viewModel::nextPage,
                     )
                     state.page == null -> EmptyPageContent()
                     else -> PageContent(
@@ -223,10 +286,8 @@ fun ReaderScreen(
                         fontScale = fontScale,
                         selection = state.selection,
                         ttsHighlight = state.ttsHighlight,
-                        onBlockTap = { placedIndex, x, y -> viewModel.onTap(placedIndex, x, y) },
-                        onBlockLongPress = { placedIndex, x, y -> viewModel.onTextLongPress(placedIndex, x, y) },
-                        onBlockPositioned = { index, offset ->
-                            blockOffsets.value = blockOffsets.value + (index to offset)
+                        onBlockPositioned = { index, offset, size ->
+                            blockBounds.value = blockBounds.value + (index to (offset to size))
                         },
                     )
                 }
@@ -256,15 +317,23 @@ fun ReaderScreen(
                 }
             }
 
-            PageControls(
-                currentPageIndex = state.currentPageIndex,
-                pageCount = state.pageCount,
-                chapters = state.chapters,
-                currentChapterIndex = state.currentChapterIndex,
-                onPrev = viewModel::prevPage,
-                onNext = viewModel::nextPage,
-                onChapterSelected = viewModel::onChapterSelected,
-            )
+            if (state.isChromeVisible) {
+                PageControls(
+                    currentPageIndex = state.currentPageIndex,
+                    pageCount = state.pageCount,
+                    chapters = state.chapters,
+                    currentChapterIndex = state.currentChapterIndex,
+                    onPrev = viewModel::prevPage,
+                    onNext = viewModel::nextPage,
+                    onChapterSelected = viewModel::onChapterSelected,
+                )
+            } else {
+                // Полноэкранный режим: тонкий прогресс-бар внизу страницы (страница в главе).
+                LinearProgressIndicator(
+                    progress = { (state.currentPageIndex + 1f) / state.pageCount.coerceAtLeast(1) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
 
         state.footnotePopup?.let { popup ->
@@ -281,7 +350,7 @@ fun ReaderScreen(
         // + позиция блока в окне - позиция корня в окне.
         val selection = state.selection
         if (selection != null && !state.fixedMode) {
-            val blockOffset = blockOffsets.value[selection.placedIndex]
+            val blockOffset = blockBounds.value[selection.placedIndex]?.first
             val edges = viewModel.selectionEdgePoints()
             if (blockOffset != null && edges != null) {
                 val clipboard = LocalClipboardManager.current
@@ -575,8 +644,8 @@ private fun TranslationDialog(
 }
 
 /**
- * Страница фиксированного формата (PDF/DJVU): изображение страницы + тап-зоны
- * (левая треть — назад, правые две трети — вперёд).
+ * Страница фиксированного формата (PDF/DJVU): изображение страницы. Тап-зоны
+ * (лево/центр/право) обрабатывает общий жестовый детектор контейнера контента.
  */
 @Composable
 private fun FixedPageContent(
@@ -585,8 +654,6 @@ private fun FixedPageContent(
     widthPx: Int,
     heightPx: Int,
     renderPage: (Int, Int) -> Bitmap?,
-    onPrevTap: () -> Unit,
-    onNextTap: () -> Unit,
 ) {
     var bitmap by remember(pageIndex, widthPx, heightPx) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(pageIndex, widthPx, heightPx) {
@@ -594,13 +661,7 @@ private fun FixedPageContent(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(pageIndex) {
-                detectTapGestures { offset ->
-                    if (offset.x < size.width / 3f) onPrevTap() else onNextTap()
-                }
-            },
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
         val bmp = bitmap
@@ -624,9 +685,7 @@ private fun PageContent(
     fontScale: Float,
     selection: ActiveSelection?,
     ttsHighlight: ActiveSelection?,
-    onBlockTap: (Int, Float, Float) -> Unit,
-    onBlockLongPress: (Int, Float, Float) -> Unit,
-    onBlockPositioned: (Int, Offset) -> Unit,
+    onBlockPositioned: (Int, Offset, IntSize) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -660,13 +719,9 @@ private fun PageContent(
                 charEndInBlock = placed.charEndInBlock,
                 tableRowOffset = placed.rowOffsetInBlock,
                 tableRowCount = if (placed.block is Block.Table) placed.lineCount else Int.MAX_VALUE,
-                // Тап по тексту: резолвим в span; сноска открывается попапом.
-                // Координаты локальны блоку — pointerInput висит на самом блоке.
-                onTap = if (isText) { x, y -> onBlockTap(index, x, y) } else null,
-                onLongPress = if (isText) { x, y -> onBlockLongPress(index, x, y) } else null,
                 highlightRange = selectionRange ?: ttsRange,
                 highlightStyle = highlightStyle,
-                onPositioned = { offset -> onBlockPositioned(index, offset) },
+                onPositioned = { offset, size -> onBlockPositioned(index, offset, size) },
                 fontFamilyId = fontFamilyId,
                 fontScale = fontScale,
             )
@@ -681,8 +736,8 @@ private fun PageContent(
  * Текстовые/заголовочные блоки рендерят только свой символьный слайс страницы
  * [[charStartInBlock, charEndInBlock) — разорванный пагинацией блок не дублируется
  * целиком на каждой странице. Таблицы, разрезанные пагинацией, отображают только
- * свои строки со смещением [tableRowOffset]. [onTap] — тап по блоку в локальных
- * координатах (только для текстовых блоков).
+ * свои строки со смещением [tableRowOffset]. [onPositioned] — позиция и размер блока
+ * в координатах окна (только текстовые блоки: хит-тестинг тапов и маркеры выделения).
  */
 @Composable
 private fun BlockContent(
@@ -691,11 +746,9 @@ private fun BlockContent(
     charEndInBlock: Int = Int.MAX_VALUE,
     tableRowOffset: Int = 0,
     tableRowCount: Int = Int.MAX_VALUE,
-    onTap: ((Float, Float) -> Unit)? = null,
-    onLongPress: ((Float, Float) -> Unit)? = null,
     highlightRange: IntRange? = null,
     highlightStyle: SpanStyle? = null,
-    onPositioned: ((Offset) -> Unit)? = null,
+    onPositioned: ((Offset, IntSize) -> Unit)? = null,
     fontFamilyId: String = "jetbrains_mono_nerd",
     fontScale: Float = 1.0f,
 ) {
@@ -703,14 +756,14 @@ private fun BlockContent(
         is Block.Text -> {
             Box(
                 modifier = Modifier.onGloballyPositioned { coords ->
-                    onPositioned?.invoke(coords.positionInWindow())
+                    onPositioned?.invoke(coords.positionInWindow(), coords.size)
                 },
             ) {
                 Text(
                     text = block.slicedSpans(charStartInBlock, charEndInBlock)
                         .toAnnotatedString(highlightRange, highlightStyle),
                     style = bodyStyle(block.fontScale, fontFamilyId, fontScale),
-                    modifier = tapModifier(onTap, onLongPress).fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth(),
                     textAlign = block.align?.toComposeAlign(),
                 )
             }
@@ -732,20 +785,6 @@ private fun BlockContent(
             rowCount = tableRowCount,
             fontFamilyId = fontFamilyId,
             fontScale = fontScale,
-        )
-    }
-}
-
-/** Модификатор тапа/долгого тапа для текстового блока: координаты локальны блоку. */
-@Composable
-private fun tapModifier(onTap: ((Float, Float) -> Unit)?, onLongPress: ((Float, Float) -> Unit)? = null): Modifier {
-    if (onTap == null && onLongPress == null) return Modifier
-    val tapCallback = onTap
-    val longPressCallback = onLongPress
-    return Modifier.pointerInput(tapCallback, longPressCallback) {
-        detectTapGestures(
-            onTap = { offset -> tapCallback?.invoke(offset.x, offset.y) },
-            onLongPress = { offset -> longPressCallback?.invoke(offset.x, offset.y) },
         )
     }
 }
@@ -970,7 +1009,12 @@ private fun PageControls(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TextButton(onClick = onPrev, enabled = currentPageIndex > 0) { Text("‹") }
+        // Кнопки активны, пока в книге есть куда листать: на границе главы переход
+        // в соседнюю главу (ReaderViewModel.movePage); на границах книги — выключены.
+        val hasPrev = currentPageIndex > 0 || currentChapterIndex > 0
+        val hasNext = currentPageIndex < pageCount - 1 || currentChapterIndex < chapters.size - 1
+
+        TextButton(onClick = onPrev, enabled = hasPrev) { Text("‹") }
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (chapters.size > 1) {
@@ -987,7 +1031,7 @@ private fun PageControls(
             )
         }
 
-        TextButton(onClick = onNext, enabled = currentPageIndex < pageCount - 1) { Text("›") }
+        TextButton(onClick = onNext, enabled = hasNext) { Text("›") }
     }
 }
 

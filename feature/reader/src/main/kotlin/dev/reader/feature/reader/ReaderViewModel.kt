@@ -112,6 +112,11 @@ data class ReaderUiState(
     val ttsHighlight: ActiveSelection? = null,
     /** Ошибка озвучки (движок недоступен/сбой синтеза); показывается тостом-сообщением. */
     val ttsError: String? = null,
+    /**
+     * Видимость хрома читалки (шапка и футер навигации). false — полноэкранный режим:
+     * переключается тапом по центральной зоне ([onContentTap]); внизу остаётся прогресс-бар.
+     */
+    val isChromeVisible: Boolean = true,
     val error: String? = null,
 )
 
@@ -224,6 +229,7 @@ class ReaderViewModel @Inject constructor(
                         currentPageIndex = 0,
                         fixedMode = false,
                         footnotePopup = null,
+                        isChromeVisible = true,
                     )
                 }
                 repaginate()
@@ -463,11 +469,7 @@ class ReaderViewModel @Inject constructor(
 
     fun onChapterSelected(index: Int) {
         if (index == _uiState.value.currentChapterIndex) return
-        stopTts() // озвучка привязана к главе
-        _uiState.update {
-            it.copy(currentChapterIndex = index, currentPageIndex = 0, footnotePopup = null, selection = null)
-        }
-        repaginate()
+        moveToChapter(index, firstPage = true)
     }
 
     fun nextPage() = movePage(+1)
@@ -476,15 +478,44 @@ class ReaderViewModel @Inject constructor(
 
     private fun movePage(delta: Int) {
         val state = _uiState.value
-        val target = state.currentPageIndex + delta
-        if (target !in 0 until state.pageCount) return
         if (state.fixedMode) {
             // Фикс-формат: страницы рендерит экран по currentPageIndex, пагинации нет.
+            val target = state.currentPageIndex + delta
+            if (target !in 0 until state.pageCount) return
             _uiState.update { it.copy(currentPageIndex = target, footnotePopup = null, selection = null) }
             return
         }
-        // TODO(реализация): автоматический переход на следующую главу на границе страниц.
-        updatePage(target)
+        val target = state.currentPageIndex + delta
+        if (target in 0 until state.pageCount) {
+            updatePage(target)
+            return
+        }
+        // Граница страницы: переход в соседнюю главу. На границах книги — ничего:
+        // выходов и переходов между книгами быть не должно.
+        when {
+            delta > 0 && state.currentChapterIndex < state.chapters.size - 1 ->
+                moveToChapter(state.currentChapterIndex + 1, firstPage = true)
+            delta < 0 && state.currentChapterIndex > 0 ->
+                moveToChapter(state.currentChapterIndex - 1, firstPage = false)
+        }
+    }
+
+    /**
+     * Переход в главу: [firstPage] — на первую страницу, иначе — на последнюю
+     * (repaginate зажимает индекс до pages.lastIndex). Озвучка останавливается:
+     * сессия привязана к главе.
+     */
+    private fun moveToChapter(index: Int, firstPage: Boolean) {
+        stopTts()
+        _uiState.update {
+            it.copy(
+                currentChapterIndex = index,
+                currentPageIndex = if (firstPage) 0 else Int.MAX_VALUE,
+                footnotePopup = null,
+                selection = null,
+            )
+        }
+        repaginate()
     }
 
     private fun updatePage(index: Int) {
@@ -500,26 +531,44 @@ class ReaderViewModel @Inject constructor(
     }
 
     /**
-     * Тап по текстовому блоку страницы: координаты локальны блоку (pointerInput внутри блока),
-     * [placedIndex] — индекс блока на странице. Хит-тестинг — по метрикам измерителя
-     * ([TapResolver]); если это ссылка на сноску — показываем всплывающую подсказку
-     * (требование: без перехода в конец книги).
+     * Тап по области контента (единый жестовый детектор экрана):
+     *  - span-сноска под тапом имеет приоритет над зоной — открывается попап
+     *    (требование: без перехода в конец книги; сноска доступна в любой зоне);
+     *  - иначе зона: лево/право — листание страницы (с переходом на границе главы),
+     *    центр — переключение полноэкранного режима.
+     *
+     * [placedIndex]/[xPx]/[yPx] — блок под точкой по хит-тестингу экрана и координаты,
+     * локальные блоку; null/0 — тап не пришёлся на текстовый блок (поля, картинки, таблицы).
      */
-    fun onTap(placedIndex: Int, xPx: Float, yPx: Float) {
-        // Тап вне выделения снимает его; логика сносок работает как раньше.
+    fun onContentTap(zone: TapZone, placedIndex: Int? = null, xPx: Float = 0f, yPx: Float = 0f) {
+        // Тап вне выделения снимает его.
         if (_uiState.value.selection != null) clearSelection()
-        val page = _uiState.value.page ?: return
-        val config = pageConfig ?: return
-        val resolver = tapResolver ?: return
-        val placed = page.blocks.getOrNull(placedIndex) ?: return
+        if (placedIndex != null && openFootnoteIfSpan(placedIndex, xPx, yPx)) return
+        when (zone) {
+            TapZone.LEFT -> movePage(-1)
+            TapZone.RIGHT -> movePage(+1)
+            TapZone.CENTER -> _uiState.update { it.copy(isChromeVisible = !it.isChromeVisible) }
+        }
+    }
 
-        val span = resolver.resolveSpan(placed, config, xPx, yPx) ?: return
-        val footnoteId = span.footnoteId ?: return
-        val footnote = document?.footnotes?.get(footnoteId) ?: return
+    /**
+     * Открывает попап сноски для span'а под тапом (хит-тестинг — по метрикам измерителя,
+     * [TapResolver]); true — попап открыт.
+     */
+    private fun openFootnoteIfSpan(placedIndex: Int, xPx: Float, yPx: Float): Boolean {
+        val page = _uiState.value.page ?: return false
+        val config = pageConfig ?: return false
+        val resolver = tapResolver ?: return false
+        val placed = page.blocks.getOrNull(placedIndex) ?: return false
+
+        val span = resolver.resolveSpan(placed, config, xPx, yPx) ?: return false
+        val footnoteId = span.footnoteId ?: return false
+        val footnote = document?.footnotes?.get(footnoteId) ?: return false
 
         _uiState.update {
             it.copy(footnotePopup = FootnotePopupState(footnote = footnote, anchorText = span.text))
         }
+        return true
     }
 
     fun dismissFootnote() {
@@ -669,6 +718,7 @@ class ReaderViewModel @Inject constructor(
                 page = null,
                 fixedMode = true,
                 footnotePopup = null,
+                isChromeVisible = true,
             )
         }
     }
