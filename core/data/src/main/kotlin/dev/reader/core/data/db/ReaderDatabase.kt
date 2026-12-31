@@ -5,7 +5,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [BookEntity::class, NoteEntity::class], version = 3, exportSchema = true)
+@Database(entities = [BookEntity::class, NoteEntity::class], version = 4, exportSchema = true)
 abstract class ReaderDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
     abstract fun noteDao(): NoteDao
@@ -35,6 +35,13 @@ abstract class ReaderDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `books` ADD COLUMN `downloadUrl` TEXT")
                 db.execSQL("ALTER TABLE `books` ADD COLUMN `downloadSizeBytes` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /** v3 → v4: избранное в books (секция «Избранное» в библиотеке). */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `isFavorite` INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

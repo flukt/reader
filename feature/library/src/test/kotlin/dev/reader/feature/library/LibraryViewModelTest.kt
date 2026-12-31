@@ -1,6 +1,7 @@
 package dev.reader.feature.library
 
 import app.cash.turbine.test
+import dev.reader.core.domain.model.AuthorEntry
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
 import dev.reader.core.domain.model.DownloadLink
@@ -45,6 +46,12 @@ class LibraryViewModelTest {
 
         override suspend fun updateProgress(id: String, percent: Int) = Unit
         override suspend fun markOpened(id: String, atEpochMs: Long) = Unit
+
+        override suspend fun setFavorite(id: String, favorite: Boolean) {
+            val index = books.indexOfFirst { it.id == id }
+            if (index >= 0) books[index] = books[index].copy(isFavorite = favorite)
+            state.value = books.toList()
+        }
     }
 
     /** Фейк менеджера загрузок: состояния — внешний StateFlow, retry пишется в журнал. */
@@ -91,6 +98,7 @@ class LibraryViewModelTest {
         addedAt: Long,
         location: String? = "/tmp/$id.epub",
         url: String? = "https://example.com/$id.epub",
+        isFavorite: Boolean = false,
     ) = Book(
         id = id,
         title = title,
@@ -100,6 +108,7 @@ class LibraryViewModelTest {
         addedAtEpochMs = addedAt,
         downloadUrl = url,
         downloadSizeBytes = 1024,
+        isFavorite = isFavorite,
     )
 
     @Test
@@ -208,6 +217,69 @@ class LibraryViewModelTest {
             awaitItem()
             viewModel.onDownloadClick(book("1", "Война и мир", "Толстой", addedAt = 300))
             assertEquals(null, awaitItem().errorDialogBookId)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    // ---------- авторы, избранное, поиск ----------
+
+    @Test
+    fun `authors list groups books by author`() = runTest {
+        viewModel.uiState.test {
+            val state = awaitItem()
+            // По алфавиту: Пушкин, Роулинг, Толстой — по книге на автора.
+            assertEquals(
+                listOf(AuthorEntry("Пушкин", 1), AuthorEntry("Роулинг", 1), AuthorEntry("Толстой", 1)),
+                state.authors,
+            )
+            assertEquals(null, state.selectedAuthor)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `author click opens their books and back returns`() = runTest {
+        viewModel.uiState.test {
+            awaitItem() // initial
+            viewModel.onAuthorClick("Толстой")
+            val opened = awaitItem()
+            assertEquals("Толстой", opened.selectedAuthor)
+            assertEquals(listOf("1"), opened.authorBooks.map { it.id })
+
+            viewModel.onBackToAuthors()
+            val back = awaitItem()
+            assertEquals(null, back.selectedAuthor)
+            assertEquals(emptyList<String>(), back.authorBooks.map { it.id })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `search shows flat results even with open author`() = runTest {
+        viewModel.uiState.test {
+            awaitItem() // initial
+            viewModel.onAuthorClick("Толстой")
+            awaitItem()
+            viewModel.onSearchChange("пуш")
+            val searched = awaitItem()
+            assertEquals(listOf("2"), searched.books.map { it.id })
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `toggle favorite moves book to favorites section`() = runTest {
+        viewModel.uiState.test {
+            val initial = awaitItem()
+            assertEquals(emptyList<String>(), initial.favorites.map { it.id })
+
+            viewModel.onToggleFavorite(book("1", "Война и мир", "Толстой", addedAt = 300))
+            val updated = awaitItem()
+            assertEquals(listOf("1"), updated.favorites.map { it.id })
+
+            // Повторный клик убирает из избранного.
+            viewModel.onToggleFavorite(updated.favorites.single())
+            assertEquals(emptyList<String>(), awaitItem().favorites.map { it.id })
             cancelAndIgnoreRemainingEvents()
         }
     }

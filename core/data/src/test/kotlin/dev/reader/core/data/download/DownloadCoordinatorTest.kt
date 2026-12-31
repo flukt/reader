@@ -199,6 +199,7 @@ class DownloadCoordinatorTest {
 
         override suspend fun updateProgress(id: String, percent: Int) = Unit
         override suspend fun markOpened(id: String, atEpochMs: Long) = Unit
+        override suspend fun setFavorite(id: String, favorite: Boolean) = Unit
     }
 
     private class FakeCatalogRepository : CatalogRepository {

@@ -64,6 +64,7 @@ class ReaderViewModelTest {
         override suspend fun delete(id: String) = Unit
         override suspend fun updateProgress(id: String, percent: Int) = Unit
         override suspend fun markOpened(id: String, atEpochMs: Long) { markedOpened = id }
+        override suspend fun setFavorite(id: String, favorite: Boolean) = Unit
     }
 
     private class FakeLoader(private val document: BookDocument?) : BookDocumentLoader {

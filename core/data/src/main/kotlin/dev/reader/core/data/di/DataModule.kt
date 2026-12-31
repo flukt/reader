@@ -26,7 +26,7 @@ object DataModule {
     @Singleton
     fun readerDatabase(@ApplicationContext context: Context): ReaderDatabase =
         Room.databaseBuilder(context, ReaderDatabase::class.java, ReaderDatabase.NAME)
-            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3)
+            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3, ReaderDatabase.MIGRATION_3_4)
             .build()
 
     @Provides

@@ -20,6 +20,7 @@ fun BookEntity.toDomain(): Book = Book(
     progressPercent = progressPercent,
     downloadUrl = downloadUrl,
     downloadSizeBytes = downloadSizeBytes,
+    isFavorite = isFavorite,
 )
 
 fun Book.toEntity(): BookEntity = BookEntity(
@@ -33,6 +34,7 @@ fun Book.toEntity(): BookEntity = BookEntity(
     progressPercent = progressPercent,
     downloadUrl = downloadUrl,
     downloadSizeBytes = downloadSizeBytes,
+    isFavorite = isFavorite,
 )
 
 internal fun parseAuthors(json: String): List<String> {

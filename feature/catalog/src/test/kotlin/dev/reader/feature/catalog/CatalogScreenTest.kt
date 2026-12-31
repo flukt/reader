@@ -93,6 +93,7 @@ class CatalogScreenTest {
         override suspend fun delete(id: String) = Unit
         override suspend fun updateProgress(id: String, percent: Int) = Unit
         override suspend fun markOpened(id: String, atEpochMs: Long) = Unit
+        override suspend fun setFavorite(id: String, favorite: Boolean) = Unit
     }
 
     private class FakeDownloadManager : DownloadManager {

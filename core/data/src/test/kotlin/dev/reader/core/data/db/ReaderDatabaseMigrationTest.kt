@@ -17,9 +17,9 @@ import java.io.File
 /**
  * Тест миграций на настоящем SQLite (Robolectric): база создаётся «вручную»
  * по экспортированной схеме v1 (schemas/.../1.json: таблица books + identity hash),
- * затем открывается Room с цепочкой [ReaderDatabase.MIGRATION_1_2] и
- * [ReaderDatabase.MIGRATION_2_3]. Room валидирует итоговую схему против
- * скомпилированной v3 — расхождение уронило бы тест.
+ * затем открывается Room с цепочкой [ReaderDatabase.MIGRATION_1_2],
+ * [ReaderDatabase.MIGRATION_2_3] и [ReaderDatabase.MIGRATION_3_4]. Room валидирует
+ * итоговую схему против скомпилированной v4 — расхождение уронило бы тест.
  */
 @RunWith(RobolectricTestRunner::class)
 class ReaderDatabaseMigrationTest {
@@ -47,7 +47,7 @@ class ReaderDatabaseMigrationTest {
         createV1Database()
 
         val db = Room.databaseBuilder(context, ReaderDatabase::class.java, DB_NAME)
-            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3)
+            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3, ReaderDatabase.MIGRATION_3_4)
             .build()
         roomDb = db
 
@@ -79,7 +79,7 @@ class ReaderDatabaseMigrationTest {
         createV1Database()
 
         val first = Room.databaseBuilder(context, ReaderDatabase::class.java, DB_NAME)
-            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3)
+            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3, ReaderDatabase.MIGRATION_3_4)
             .build()
         first.noteDao().upsert(
             NoteEntity("note-1", "book-1", 0, "цитата", "заметка", 100),
@@ -88,7 +88,7 @@ class ReaderDatabaseMigrationTest {
 
         // Повторное открытие (миграция уже применена) не падает: DDL с IF NOT EXISTS.
         val second = Room.databaseBuilder(context, ReaderDatabase::class.java, DB_NAME)
-            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3)
+            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3, ReaderDatabase.MIGRATION_3_4)
             .build()
         roomDb = second
 
@@ -96,11 +96,11 @@ class ReaderDatabaseMigrationTest {
     }
 
     @Test
-    fun `migration chain v1 to v3 keeps books and download fields`() = runBlocking {
+    fun `migration chain v1 to v4 keeps books and download fields`() = runBlocking {
         createV1Database()
 
         val db = Room.databaseBuilder(context, ReaderDatabase::class.java, DB_NAME)
-            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3)
+            .addMigrations(ReaderDatabase.MIGRATION_1_2, ReaderDatabase.MIGRATION_2_3, ReaderDatabase.MIGRATION_3_4)
             .build()
         roomDb = db
 
@@ -109,12 +109,17 @@ class ReaderDatabaseMigrationTest {
         assertEquals("book-1", book.id)
         assertEquals(null, book.downloadUrl)
         assertEquals(0L, book.downloadSizeBytes)
+        assertEquals(false, book.isFavorite)
 
         // Колонки записи/чтения работают (retry из библиотеки опирается на них).
         db.bookDao().upsert(book.copy(downloadUrl = "https://example.com/b.epub", downloadSizeBytes = 2048))
         val updated = db.bookDao().observeAll().first().single()
         assertEquals("https://example.com/b.epub", updated.downloadUrl)
         assertEquals(2048L, updated.downloadSizeBytes)
+
+        // Избранное переключается и переживает чтение.
+        db.bookDao().setFavorite("book-1", true)
+        assertEquals(true, db.bookDao().observeAll().first().single().isFavorite)
     }
 
     /** База «как после установки v1»: books + room_master_table с hash схемы v1. */

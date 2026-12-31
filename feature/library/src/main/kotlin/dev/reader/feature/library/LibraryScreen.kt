@@ -3,6 +3,7 @@ package dev.reader.feature.library
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -23,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.reader.core.domain.model.AuthorEntry
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.DownloadState
 import dev.reader.core.domain.model.SortOrder
@@ -75,6 +79,11 @@ fun LibraryScreen(
         }
     }
 
+    // Системная «назад» из книг автора возвращает к списку авторов.
+    if (state.selectedAuthor != null && state.search.isBlank()) {
+        BackHandler { viewModel.onBackToAuthors() }
+    }
+
     Scaffold(
         floatingActionButton = {
             FloatingActionButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) {
@@ -89,22 +98,75 @@ fun LibraryScreen(
                 onSearchChange = viewModel::onSearchChange,
                 onSortChange = viewModel::onSortChange,
             )
-            when {
-                state.books.isEmpty() -> EmptyLibraryPlaceholder(hasQuery = state.search.isNotBlank())
-                else -> LazyColumn(
+            // Шапка открытого автора: возврат к списку авторов.
+            val openAuthor = state.selectedAuthor
+            if (openAuthor != null && state.search.isBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = viewModel::onBackToAuthors) { Text("← Авторы") }
+                    Text(
+                        openAuthor,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            val isEmpty = when {
+                state.search.isNotBlank() -> state.books.isEmpty()
+                state.selectedAuthor != null -> state.authorBooks.isEmpty()
+                else -> state.authors.isEmpty() && state.favorites.isEmpty()
+            }
+            if (isEmpty) {
+                EmptyLibraryPlaceholder(hasQuery = state.search.isNotBlank())
+            } else if (state.search.isNotBlank()) {
+                // Поиск по названию и авторам: плоские результаты поверх видов.
+                BookList(
+                    books = state.books,
+                    downloadStates = state.downloadStates,
+                    onOpenBook = onOpenBook,
+                    onDelete = viewModel::deleteBook,
+                    onDownloadClick = viewModel::onDownloadClick,
+                    onErrorIconClick = viewModel::onDownloadErrorClick,
+                    onToggleFavorite = viewModel::onToggleFavorite,
+                )
+            } else if (state.selectedAuthor != null) {
+                BookList(
+                    books = state.authorBooks,
+                    downloadStates = state.downloadStates,
+                    onOpenBook = onOpenBook,
+                    onDelete = viewModel::deleteBook,
+                    onDownloadClick = viewModel::onDownloadClick,
+                    onErrorIconClick = viewModel::onDownloadErrorClick,
+                    onToggleFavorite = viewModel::onToggleFavorite,
+                )
+            } else {
+                // Основной список: избранное сверху (книги разных авторов), затем авторы.
+                LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(state.books, key = { it.id }) { book ->
-                        BookItem(
-                            book = book,
-                            downloadState = state.downloadStates[book.id] ?: DownloadState.NotStarted,
-                            onClick = { onOpenBook(book.id) },
-                            onDelete = { viewModel.deleteBook(book.id) },
-                            onDownloadClick = { viewModel.onDownloadClick(book) },
-                            onErrorIconClick = { viewModel.onDownloadErrorClick(book.id) },
-                        )
+                    if (state.favorites.isNotEmpty()) {
+                        item(key = "favorites-header") {
+                            Text("Избранное", style = MaterialTheme.typography.titleSmall)
+                        }
+                        items(state.favorites, key = { "fav-${it.id}" }) { book ->
+                            BookItem(
+                                book = book,
+                                downloadState = state.downloadStates[book.id] ?: DownloadState.NotStarted,
+                                onClick = { onOpenBook(book.id) },
+                                onDelete = { viewModel.deleteBook(book.id) },
+                                onDownloadClick = { viewModel.onDownloadClick(book) },
+                                onErrorIconClick = { viewModel.onDownloadErrorClick(book.id) },
+                                onToggleFavorite = { viewModel.onToggleFavorite(book) },
+                            )
+                        }
+                    }
+                    items(state.authors, key = { it.name }) { author ->
+                        AuthorRow(author = author, onClick = { viewModel.onAuthorClick(author.name) })
                     }
                 }
             }
@@ -162,6 +224,61 @@ private fun SearchAndSortBar(
     }
 }
 
+/** Список карточек книг (поиск / книги автора). */
+@Composable
+private fun BookList(
+    books: List<Book>,
+    downloadStates: Map<String, DownloadState>,
+    onOpenBook: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDownloadClick: (Book) -> Unit,
+    onErrorIconClick: (String) -> Unit,
+    onToggleFavorite: (Book) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(books, key = { it.id }) { book ->
+            BookItem(
+                book = book,
+                downloadState = downloadStates[book.id] ?: DownloadState.NotStarted,
+                onClick = { onOpenBook(book.id) },
+                onDelete = { onDelete(book.id) },
+                onDownloadClick = { onDownloadClick(book) },
+                onErrorIconClick = { onErrorIconClick(book.id) },
+                onToggleFavorite = { onToggleFavorite(book) },
+            )
+        }
+    }
+}
+
+/** Строка автора в основном списке: имя + число книг. */
+@Composable
+private fun AuthorRow(author: AuthorEntry, onClick: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                author.name,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                author.bookCount.toString(),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
 @Composable
 private fun BookItem(
     book: Book,
@@ -170,6 +287,7 @@ private fun BookItem(
     onDelete: () -> Unit,
     onDownloadClick: () -> Unit,
     onErrorIconClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(
@@ -220,6 +338,18 @@ private fun BookItem(
                             .semantics { contentDescription = "Прогресс загрузки" },
                     )
                 }
+            }
+            // Звезда избранного: filled — в избранном, outline — нет.
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (book.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                    contentDescription = if (book.isFavorite) "Убрать из избранного" else "Добавить в избранное",
+                    tint = if (book.isFavorite) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
             }
             TextButton(onClick = onDelete) { Text("Удалить") }
         }

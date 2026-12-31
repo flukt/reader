@@ -29,6 +29,7 @@ class AddCatalogBookUseCaseTest {
         override suspend fun delete(id: String) { saved.removeAll { it.id == id } }
         override suspend fun updateProgress(id: String, percent: Int) = Unit
         override suspend fun markOpened(id: String, atEpochMs: Long) = Unit
+        override suspend fun setFavorite(id: String, favorite: Boolean) = Unit
     }
 
     private class FakeCatalogRepository(

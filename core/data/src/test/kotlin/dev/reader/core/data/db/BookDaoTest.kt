@@ -95,11 +95,25 @@ class BookDaoTest {
         assertEquals(0, book.progressPercent)
     }
 
+    @Test
+    fun `setFavorite toggles favorite flag only`() = runBlocking {
+        db.bookDao().upsert(entity("1"))
+
+        db.bookDao().setFavorite("1", true)
+        assertEquals(true, db.bookDao().getById("1")!!.isFavorite)
+
+        db.bookDao().setFavorite("1", false)
+        val book = db.bookDao().getById("1")!!
+        assertEquals(false, book.isFavorite)
+        assertEquals("Book 1", book.title)
+    }
+
     private fun entity(
         id: String,
         title: String = "Book $id",
         addedAt: Long = 0,
         progress: Int = 0,
+        isFavorite: Boolean = false,
     ) = BookEntity(
         id = id,
         title = title,
@@ -111,5 +125,6 @@ class BookDaoTest {
         progressPercent = progress,
         downloadUrl = null,
         downloadSizeBytes = 0,
+        isFavorite = isFavorite,
     )
 }

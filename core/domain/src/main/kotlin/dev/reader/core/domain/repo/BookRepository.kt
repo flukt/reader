@@ -17,4 +17,7 @@ interface BookRepository {
     suspend fun updateProgress(id: String, percent: Int)
 
     suspend fun markOpened(id: String, atEpochMs: Long)
+
+    /** Переключение книги в избранном/из избранного. */
+    suspend fun setFavorite(id: String, favorite: Boolean)
 }

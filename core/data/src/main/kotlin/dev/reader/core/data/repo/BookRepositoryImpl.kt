@@ -29,4 +29,7 @@ class BookRepositoryImpl @Inject constructor(
 
     override suspend fun markOpened(id: String, atEpochMs: Long) =
         bookDao.markOpened(id, atEpochMs)
+
+    override suspend fun setFavorite(id: String, favorite: Boolean) =
+        bookDao.setFavorite(id, favorite)
 }

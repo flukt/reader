@@ -25,6 +25,7 @@ class ImportBookUseCaseTest {
         override suspend fun delete(id: String) { saved.removeAll { it.id == id } }
         override suspend fun updateProgress(id: String, percent: Int) = Unit
         override suspend fun markOpened(id: String, atEpochMs: Long) = Unit
+        override suspend fun setFavorite(id: String, favorite: Boolean) = Unit
     }
 
     /** Фейковый экстрактор метаданных: фиксированный результат или исключение. */

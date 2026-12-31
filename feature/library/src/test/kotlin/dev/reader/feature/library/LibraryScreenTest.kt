@@ -54,10 +54,16 @@ class LibraryScreenTest {
 
         override suspend fun updateProgress(id: String, percent: Int) = Unit
         override suspend fun markOpened(id: String, atEpochMs: Long) = Unit
+
+        override suspend fun setFavorite(id: String, favorite: Boolean) {
+            val index = books.indexOfFirst { it.id == id }
+            if (index >= 0) books[index] = books[index].copy(isFavorite = favorite)
+            state.value = books.toList()
+        }
     }
 
     @Test
-    fun `library shows books`() {
+    fun `main list shows authors and tapping opens their books`() {
         setScreen(
             listOf(
                 book("1", "Война и мир", "Толстой", addedAt = 300),
@@ -66,9 +72,14 @@ class LibraryScreenTest {
             ),
         )
 
-        composeRule.onNodeWithText("Война и мир").assertIsDisplayed()
+        // Основной список — авторы, а не книги.
         composeRule.onNodeWithText("Толстой").assertIsDisplayed()
-        composeRule.onNodeWithText("Гарри Поттер").assertIsDisplayed()
+        composeRule.onNodeWithText("Война и мир").assertDoesNotExist()
+
+        composeRule.onNodeWithText("Толстой").performClick()
+
+        composeRule.onNodeWithText("Война и мир").assertIsDisplayed()
+        composeRule.onNodeWithText("Капитанская дочка").assertDoesNotExist()
     }
 
     @Test
@@ -90,18 +101,20 @@ class LibraryScreenTest {
     fun `sort menu reorders books by title`() {
         setScreen(
             listOf(
-                book("1", "Война и мир", "Толстой", addedAt = 300),
-                book("2", "Капитанская дочка", "Пушкин", addedAt = 100),
-                book("3", "Гарри Поттер", "Роулинг", addedAt = 200),
+                book("1", "Альфа", "Толстой", addedAt = 300),
+                book("2", "Бета", "Толстой", addedAt = 100),
+                book("3", "Гамма", "Толстой", addedAt = 200),
             ),
         )
+        // Плоские результаты поиска — без шапки автора, все три карточки видны.
+        composeRule.onNodeWithText("Поиск по названию и авторам").performTextInput("а")
 
         // Меню сортировки → «Название (А–Я)».
         composeRule.onNodeWithText("Сначала новые").performClick()
         composeRule.onNodeWithText("Название (А–Я)").performClick()
 
-        // Порядок по названию: Война и мир < Гарри Поттер < Капитанская дочка.
-        assertOrder("Война и мир", "Гарри Поттер", "Капитанская дочка")
+        // Порядок по названию: Альфа < Бета < Гамма.
+        assertOrder("Альфа", "Бета", "Гамма")
     }
 
     @Test
@@ -109,9 +122,10 @@ class LibraryScreenTest {
         setScreen(
             listOf(
                 book("1", "Война и мир", "Толстой", addedAt = 300),
-                book("2", "Капитанская дочка", "Пушкин", addedAt = 100),
+                book("2", "Капитанская дочка", "Толстой", addedAt = 100),
             ),
         )
+        composeRule.onNodeWithText("Толстой").performClick()
 
         // Первая карточка в порядке «сначала новые» — «Война и мир».
         composeRule.onAllNodesWithText("Удалить")[0].performClick()
@@ -127,6 +141,7 @@ class LibraryScreenTest {
             listOf(book("1", "Война и мир", "Толстой", addedAt = 300)),
             onOpenBook = { opened += it },
         )
+        composeRule.onNodeWithText("Толстой").performClick()
 
         composeRule.onNodeWithText("Война и мир").performClick()
 
@@ -138,6 +153,7 @@ class LibraryScreenTest {
     @Test
     fun `downloaded book shows check icon instead of download button`() {
         setScreen(listOf(book("1", "Война и мир", "Толстой", addedAt = 300)))
+        composeRule.onNodeWithText("Толстой").performClick()
 
         composeRule.onNodeWithContentDescription("Файл загружен").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Скачать книгу").assertDoesNotExist()
@@ -148,6 +164,7 @@ class LibraryScreenTest {
         setScreen(
             listOf(book("1", "Капитанская дочка", "Пушкин", addedAt = 300, location = null, url = "https://example.com/b.epub")),
         )
+        composeRule.onNodeWithText("Пушкин").performClick()
 
         composeRule.onNodeWithContentDescription("Скачать книгу").performClick()
 
@@ -164,6 +181,7 @@ class LibraryScreenTest {
             listOf(book("1", "Война и мир", "Толстой", addedAt = 300, location = null)),
             states = states,
         )
+        composeRule.onNodeWithText("Толстой").performClick()
 
         // Иконка ошибки рядом с кнопкой загрузки; тап по ней — диалог с текстом.
         composeRule.onNodeWithContentDescription("Ошибка загрузки").assertIsDisplayed()
@@ -188,6 +206,7 @@ class LibraryScreenTest {
             listOf(book("1", "Война и мир", "Толстой", addedAt = 300, location = null)),
             states = states,
         )
+        composeRule.onNodeWithText("Толстой").performClick()
 
         composeRule.onNodeWithContentDescription("Загрузка файла").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Прогресс загрузки").assertIsDisplayed()
@@ -209,6 +228,52 @@ class LibraryScreenTest {
         composeRule.onNodeWithText("Поиск по названию и авторам").performTextInput("zzz")
 
         composeRule.onNodeWithText("Ничего не найдено").assertIsDisplayed()
+    }
+
+    // ---------- авторы и избранное ----------
+
+    @Test
+    fun `author row shows book count`() {
+        setScreen(
+            listOf(
+                book("1", "Война и мир", "Толстой", addedAt = 300),
+                book("2", "Анна Каренина", "Толстой", addedAt = 100),
+                book("3", "Капитанская дочка", "Пушкин", addedAt = 200),
+            ),
+        )
+
+        // Счётчик рядом с именем: Толстой — 2 книги, Пушкин — 1.
+        composeRule.onNodeWithText("2").assertIsDisplayed()
+        composeRule.onNodeWithText("1").assertIsDisplayed()
+    }
+
+    @Test
+    fun `favorites section on top of authors list`() {
+        setScreen(
+            listOf(
+                book("1", "Война и мир", "Толстой", addedAt = 300, isFavorite = true),
+                book("2", "Капитанская дочка", "Пушкин", addedAt = 100),
+            ),
+        )
+
+        composeRule.onNodeWithText("Избранное").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Убрать из избранного").assertIsDisplayed()
+        // Избранное — выше строк авторов.
+        assertOrder("Избранное", "Пушкин")
+    }
+
+    @Test
+    fun `star toggles favorite and book joins favorites section`() {
+        setScreen(listOf(book("1", "Война и мир", "Толстой", addedAt = 300)))
+
+        // Основной список — авторы: открываем автора, чтобы добраться до карточки.
+        composeRule.onNodeWithText("Толстой").performClick()
+        composeRule.onNodeWithContentDescription("Добавить в избранное").performClick()
+
+        // Возврат в основной список: книга в избранном.
+        composeRule.onNodeWithText("← Авторы").performClick()
+        composeRule.onNodeWithText("Избранное").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Убрать из избранного").assertIsDisplayed()
     }
 
     // ---------- настройка экрана ----------
@@ -259,6 +324,7 @@ class LibraryScreenTest {
         addedAt: Long,
         location: String? = "/tmp/$id.epub",
         url: String? = "https://example.com/$id.epub",
+        isFavorite: Boolean = false,
     ) = Book(
         id = id,
         title = title,
@@ -268,5 +334,6 @@ class LibraryScreenTest {
         addedAtEpochMs = addedAt,
         downloadUrl = url,
         downloadSizeBytes = 1024,
+        isFavorite = isFavorite,
     )
 }

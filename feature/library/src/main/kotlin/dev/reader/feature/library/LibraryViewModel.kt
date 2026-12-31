@@ -3,11 +3,14 @@ package dev.reader.feature.library
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.reader.core.domain.model.AuthorEntry
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.DownloadState
 import dev.reader.core.domain.model.LibraryQuery
 import dev.reader.core.domain.model.SortOrder
 import dev.reader.core.domain.model.apply
+import dev.reader.core.domain.model.authorGroups
+import dev.reader.core.domain.model.sortedBy
 import dev.reader.core.domain.repo.BookRepository
 import dev.reader.core.domain.repo.DownloadManager
 import dev.reader.core.domain.usecase.ImportBookUseCase
@@ -24,7 +27,16 @@ import javax.inject.Inject
 data class LibraryUiState(
     val search: String = "",
     val sort: SortOrder = SortOrder.ADDED_DESC,
+    /** Плоский список книг (поиск по названию/автору + сортировка). */
     val books: List<Book> = emptyList(),
+    /** Открытый автор: null — основной список авторов, иначе — книги автора. */
+    val selectedAuthor: String? = null,
+    /** Строки авторов для основного списка (алфавит). */
+    val authors: List<AuthorEntry> = emptyList(),
+    /** Книги открытого автора (сортировка запроса). */
+    val authorBooks: List<Book> = emptyList(),
+    /** Избранные книги (секция наверху основного списка). */
+    val favorites: List<Book> = emptyList(),
     /** Состояния загрузок по bookId (наблюдение за работами загрузки). */
     val downloadStates: Map<String, DownloadState> = emptyMap(),
     /** Книга с открытым диалогом ошибки загрузки; null — диалог закрыт. */
@@ -41,13 +53,25 @@ class LibraryViewModel @Inject constructor(
 
     private val query = MutableStateFlow(LibraryQuery())
     private val errorDialogBookId = MutableStateFlow<String?>(null)
+    private val selectedAuthor = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<LibraryUiState> =
-        combine(query, bookRepository.observeAll(), downloadManager.observeStates(), errorDialogBookId) { q, books, states, dialogId ->
+        combine(
+            query,
+            bookRepository.observeAll(),
+            downloadManager.observeStates(),
+            errorDialogBookId,
+            selectedAuthor,
+        ) { q, books, states, dialogId, author ->
+            val filtered = books.apply(q)
             LibraryUiState(
                 search = q.search,
                 sort = q.sort,
-                books = books.apply(q),
+                books = filtered,
+                selectedAuthor = author,
+                authors = books.authorGroups(),
+                authorBooks = if (author != null) filtered.filter { author in it.authors } else emptyList(),
+                favorites = books.filter { it.isFavorite }.sortedBy(q.sort),
                 downloadStates = states,
                 errorDialogBookId = dialogId,
             )
@@ -63,6 +87,21 @@ class LibraryViewModel @Inject constructor(
 
     fun onSortChange(order: SortOrder) {
         query.update { it.copy(sort = order) }
+    }
+
+    /** Тап по строке автора: список книг этого автора. */
+    fun onAuthorClick(name: String) {
+        selectedAuthor.value = name
+    }
+
+    /** Возврат из книг автора к списку авторов. */
+    fun onBackToAuthors() {
+        selectedAuthor.value = null
+    }
+
+    /** Звезда на карточке: переключение книги в избранном/из избранного. */
+    fun onToggleFavorite(book: Book) {
+        viewModelScope.launch { bookRepository.setFavorite(book.id, !book.isFavorite) }
     }
 
     fun deleteBook(id: String) {

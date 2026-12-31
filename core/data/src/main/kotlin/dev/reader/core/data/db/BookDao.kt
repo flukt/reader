@@ -25,4 +25,7 @@ interface BookDao {
 
     @Query("UPDATE books SET lastOpenedAtEpochMs = :atEpochMs WHERE id = :id")
     suspend fun markOpened(id: String, atEpochMs: Long)
+
+    @Query("UPDATE books SET isFavorite = :favorite WHERE id = :id")
+    suspend fun setFavorite(id: String, favorite: Boolean)
 }

@@ -22,4 +22,6 @@ data class BookEntity(
     val downloadUrl: String?,
     /** Размер файла из каталога; DEFAULT 0 — для ALTER TABLE в миграции 2→3. */
     @ColumnInfo(defaultValue = "0") val downloadSizeBytes: Long,
+    /** Избранное; DEFAULT 0 — для ALTER TABLE в миграции 3→4. */
+    @ColumnInfo(defaultValue = "0") val isFavorite: Boolean,
 )

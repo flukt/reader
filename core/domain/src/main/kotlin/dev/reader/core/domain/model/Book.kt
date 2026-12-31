@@ -15,6 +15,8 @@ data class Book(
     val downloadUrl: String? = null,
     /** Размер файла из каталога (байты); 0 — неизвестен. */
     val downloadSizeBytes: Long = 0,
+    /** Книга в избранном (секция «Избранное» наверху библиотеки). */
+    val isFavorite: Boolean = false,
 ) {
     init {
         require(progressPercent in 0..100) { "progressPercent must be in 0..100, got $progressPercent" }
