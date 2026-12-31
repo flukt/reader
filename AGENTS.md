@@ -59,7 +59,22 @@ docker run --rm --network=host --memory=4g \
 
 # Нативные .so sherpa-onnx + модель TTS MMS-rus (для флейвора full)
 ./scripts/fetch-sherpa.sh
+
+# Проверка нативных библиотек APK на совместимость со 16 КБ страницами памяти
+./scripts/check-16kb.sh [пути к .apk]   # без аргументов — все APK в app/build/outputs/apk
 ```
+
+**16 KB страницы памяти (Android 15+, требование Google Play с ноября 2025).**
+Сборки должны выравнивать ELF-сегменты нативных .so до 16384 байт; флаги закреплены
+в сборочной конфигурации — не убирай их:
+- `libgojni.so` (gomobile): `-ldflags=-extldflags=-Wl,-z,max-page-size=16384`
+  в таске `gomobileBind` (`app/build.gradle.kts`);
+- `libreader_llama.so` (llama.cpp JNI): `target_link_options(... -Wl,-z,max-page-size=16384)`
+  в `ai/local-llama/src/main/cpp/CMakeLists.txt`.
+Готовые .so sherpa-onnx/onnxruntime и AndroidX-библиотеки (graphics-path, datastore)
+уже выровнены вендорами. Выравнивание записей .so внутри APK (zipalign -P 16) делает AGP.
+Проверка после сборки: `./scripts/check-16kb.sh` (разбор ELF-заголовков на python3,
+NDK не нужен).
 
 UI-тесты Compose и тесты Room — на **Robolectric** (JVM), внутри того же Docker-гейта:
 эмулятор не нужен. Экраны рендерятся через `createComposeRule()` с реальным ViewModel

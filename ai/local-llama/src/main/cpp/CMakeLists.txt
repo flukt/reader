@@ -41,3 +41,8 @@ FetchContent_MakeAvailable(llamacpp)
 add_library(reader_llama SHARED reader_llama_jni.cpp)
 # llama публично линкует ggml — транзитивно подтянется автоматически.
 target_link_libraries(reader_llama PRIVATE llama)
+
+# 16 KB страницы памяти (Android 15+): выравнивание ELF-сегментов libreader_llama.so
+# до 16384 байт. NDK r27 по умолчанию выравнивает до 4096 — флаг задаём явно,
+# иначе система показывает предупреждение о несовместимости.
+target_link_options(reader_llama PRIVATE -Wl,-z,max-page-size=16384)

@@ -89,6 +89,11 @@ val gomobileBind = tasks.register("gomobileBind", Exec::class.java) {
         // Префикс Java-пакета: без него gobind сгенерирует пакет только по имени
         // Go-пакета («bind»). С префиксом — dev.reader.catalog.bind.Bind.
         "-javapkg=dev.reader.catalog",
+        // 16 KB страницы памяти (Android 15+): внешний линкер должен выровнять
+        // ELF-сегменты libgojni.so до 16384 байт (-z max-page-size). Без этого
+        // система показывает предупреждение о несовместимости и на устройствах
+        // со 16K-страницами dlopen не проходит.
+        "-ldflags=-extldflags=-Wl,-z,max-page-size=16384",
         "-o=${catalogAar.absolutePath}",
         "./bind",
     )
