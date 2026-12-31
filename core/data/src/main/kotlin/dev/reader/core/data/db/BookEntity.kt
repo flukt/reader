@@ -1,5 +1,6 @@
 package dev.reader.core.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -17,4 +18,8 @@ data class BookEntity(
     val addedAtEpochMs: Long,
     val lastOpenedAtEpochMs: Long?,
     val progressPercent: Int,
+    /** URL загрузки из каталога (для retry); null — книга не из каталога. */
+    val downloadUrl: String?,
+    /** Размер файла из каталога; DEFAULT 0 — для ALTER TABLE в миграции 2→3. */
+    @ColumnInfo(defaultValue = "0") val downloadSizeBytes: Long,
 )

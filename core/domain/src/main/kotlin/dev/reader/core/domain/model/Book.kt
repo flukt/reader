@@ -11,6 +11,10 @@ data class Book(
     val addedAtEpochMs: Long,
     val lastOpenedAtEpochMs: Long? = null,
     val progressPercent: Int = 0,
+    /** URL загрузки из каталога; нужен для повторной постановки загрузки (retry). */
+    val downloadUrl: String? = null,
+    /** Размер файла из каталога (байты); 0 — неизвестен. */
+    val downloadSizeBytes: Long = 0,
 ) {
     init {
         require(progressPercent in 0..100) { "progressPercent must be in 0..100, got $progressPercent" }

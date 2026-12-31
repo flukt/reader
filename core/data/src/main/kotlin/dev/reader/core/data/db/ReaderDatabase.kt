@@ -5,7 +5,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [BookEntity::class, NoteEntity::class], version = 2, exportSchema = true)
+@Database(entities = [BookEntity::class, NoteEntity::class], version = 3, exportSchema = true)
 abstract class ReaderDatabase : RoomDatabase() {
     abstract fun bookDao(): BookDao
     abstract fun noteDao(): NoteDao
@@ -27,6 +27,14 @@ abstract class ReaderDatabase : RoomDatabase() {
                         "PRIMARY KEY(`id`))",
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_notes_bookId` ON `notes` (`bookId`)")
+            }
+        }
+
+        /** v2 → v3: URL и размер загрузки в books (retry из библиотеки). */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `downloadUrl` TEXT")
+                db.execSQL("ALTER TABLE `books` ADD COLUMN `downloadSizeBytes` INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

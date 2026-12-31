@@ -6,6 +6,7 @@ import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.model.DownloadLink
+import dev.reader.core.domain.model.DownloadState
 import dev.reader.core.domain.repo.BookRepository
 import dev.reader.core.domain.repo.CatalogRepository
 import dev.reader.core.domain.repo.DownloadManager
@@ -13,6 +14,7 @@ import dev.reader.core.domain.usecase.AddCatalogBookUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -88,6 +90,8 @@ class CatalogViewModelTest {
     private class FakeDownloadManager : DownloadManager {
         val enqueued = mutableListOf<Pair<DownloadLink, String>>()
         override fun enqueue(link: DownloadLink, bookId: String) { enqueued += link to bookId }
+        override fun retry(link: DownloadLink, bookId: String) = Unit
+        override fun observeStates(): Flow<Map<String, DownloadState>> = flowOf(emptyMap())
     }
 
     @Before

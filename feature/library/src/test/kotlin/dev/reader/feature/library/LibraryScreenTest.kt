@@ -3,13 +3,18 @@ package dev.reader.feature.library
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.core.domain.model.DownloadLink
+import dev.reader.core.domain.model.DownloadState
 import dev.reader.core.domain.repo.BookRepository
+import dev.reader.core.domain.repo.DownloadManager
 import dev.reader.core.domain.usecase.ImportBookUseCase
+import dev.reader.core.domain.usecase.StartDownloadUseCase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -128,6 +133,66 @@ class LibraryScreenTest {
         assertEquals(listOf("1"), opened)
     }
 
+    // ---------- статусы загрузки на карточке ----------
+
+    @Test
+    fun `downloaded book shows check icon instead of download button`() {
+        setScreen(listOf(book("1", "Война и мир", "Толстой", addedAt = 300)))
+
+        composeRule.onNodeWithContentDescription("Файл загружен").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Скачать книгу").assertDoesNotExist()
+    }
+
+    @Test
+    fun `not downloaded book shows download button and tap retries`() {
+        setScreen(
+            listOf(book("1", "Капитанская дочка", "Пушкин", addedAt = 300, location = null, url = "https://example.com/b.epub")),
+        )
+
+        composeRule.onNodeWithContentDescription("Скачать книгу").performClick()
+
+        assertEquals(1, downloadManager.retried.size)
+        assertEquals("https://example.com/b.epub", downloadManager.retried.single().first.url)
+    }
+
+    @Test
+    fun `failed download shows error icon with dialog and retry clears it`() {
+        val states = MutableStateFlow<Map<String, DownloadState>>(
+            mapOf("1" to DownloadState.Failed("соединение сброшено")),
+        )
+        setScreen(
+            listOf(book("1", "Война и мир", "Толстой", addedAt = 300, location = null)),
+            states = states,
+        )
+
+        // Иконка ошибки рядом с кнопкой загрузки; тап по ней — диалог с текстом.
+        composeRule.onNodeWithContentDescription("Ошибка загрузки").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Ошибка загрузки").performClick()
+        composeRule.onNodeWithText("соединение сброшено").assertIsDisplayed()
+
+        // Повторный клик по кнопке загрузки: диалог закрыт, загрузка перезапущена.
+        composeRule.onNodeWithContentDescription("Скачать книгу").performClick()
+        composeRule.onNodeWithText("соединение сброшено").assertDoesNotExist()
+        assertEquals(1, downloadManager.retried.size)
+
+        // Работа перешла в RUNNING: иконка ошибки исчезает сама.
+        states.value = mapOf<String, DownloadState>("1" to DownloadState.InProgress(null))
+        composeRule.onNodeWithContentDescription("Ошибка загрузки").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Загрузка файла").assertIsDisplayed()
+    }
+
+    @Test
+    fun `in progress book shows spinner and percent bar`() {
+        val states = MutableStateFlow<Map<String, DownloadState>>(mapOf("1" to DownloadState.InProgress(42)))
+        setScreen(
+            listOf(book("1", "Война и мир", "Толстой", addedAt = 300, location = null)),
+            states = states,
+        )
+
+        composeRule.onNodeWithContentDescription("Загрузка файла").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Прогресс загрузки").assertIsDisplayed()
+    }
+
     @Test
     fun `empty library shows placeholder`() {
         setScreen(emptyList())
@@ -148,12 +213,31 @@ class LibraryScreenTest {
 
     // ---------- настройка экрана ----------
 
+    /** Фейк менеджера загрузок: состояния — внешний StateFlow, retry пишется в журнал. */
+    private class FakeDownloadManager(
+        private val states: MutableStateFlow<Map<String, DownloadState>>,
+    ) : DownloadManager {
+        val retried = mutableListOf<Pair<DownloadLink, String>>()
+        override fun enqueue(link: DownloadLink, bookId: String) = Unit
+        override fun retry(link: DownloadLink, bookId: String) { retried += link to bookId }
+        override fun observeStates(): Flow<Map<String, DownloadState>> = states
+    }
+
+    private lateinit var downloadManager: FakeDownloadManager
+
     private fun setScreen(
         books: List<Book>,
         onOpenBook: (String) -> Unit = {},
+        states: MutableStateFlow<Map<String, DownloadState>> = MutableStateFlow(emptyMap()),
     ) {
         val repository = FakeBookRepository(books)
-        val viewModel = LibraryViewModel(repository, ImportBookUseCase(repository))
+        downloadManager = FakeDownloadManager(states)
+        val viewModel = LibraryViewModel(
+            repository,
+            ImportBookUseCase(repository),
+            downloadManager,
+            StartDownloadUseCase(repository, downloadManager),
+        )
         composeRule.setContent {
             LibraryScreen(onOpenBook = onOpenBook, viewModel = viewModel)
         }
@@ -168,12 +252,21 @@ class LibraryScreenTest {
         assertEquals("Порядок: ${titles.joinToString()}", tops.sorted(), tops)
     }
 
-    private fun book(id: String, title: String, author: String, addedAt: Long) = Book(
+    private fun book(
+        id: String,
+        title: String,
+        author: String,
+        addedAt: Long,
+        location: String? = "/tmp/$id.epub",
+        url: String? = "https://example.com/$id.epub",
+    ) = Book(
         id = id,
         title = title,
         authors = listOf(author),
         format = BookFormat.EPUB,
-        location = "/tmp/$id.epub",
+        location = location,
         addedAtEpochMs = addedAt,
+        downloadUrl = url,
+        downloadSizeBytes = 1024,
     )
 }

@@ -3,9 +3,13 @@ package dev.reader.feature.library
 import app.cash.turbine.test
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.core.domain.model.DownloadLink
+import dev.reader.core.domain.model.DownloadState
 import dev.reader.core.domain.model.SortOrder
 import dev.reader.core.domain.repo.BookRepository
+import dev.reader.core.domain.repo.DownloadManager
 import dev.reader.core.domain.usecase.ImportBookUseCase
+import dev.reader.core.domain.usecase.StartDownloadUseCase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,7 +47,17 @@ class LibraryViewModelTest {
         override suspend fun markOpened(id: String, atEpochMs: Long) = Unit
     }
 
+    /** Фейк менеджера загрузок: состояния — внешний StateFlow, retry пишется в журнал. */
+    private class FakeDownloadManager : DownloadManager {
+        val states = MutableStateFlow<Map<String, DownloadState>>(emptyMap())
+        val retried = mutableListOf<Pair<DownloadLink, String>>()
+        override fun enqueue(link: DownloadLink, bookId: String) = Unit
+        override fun retry(link: DownloadLink, bookId: String) { retried += link to bookId }
+        override fun observeStates(): Flow<Map<String, DownloadState>> = states
+    }
+
     private lateinit var repository: FakeBookRepository
+    private lateinit var downloadManager: FakeDownloadManager
     private lateinit var viewModel: LibraryViewModel
 
     @Before
@@ -56,7 +70,13 @@ class LibraryViewModelTest {
                 book("3", "Гарри Поттер", "Роулинг", addedAt = 200),
             ),
         )
-        viewModel = LibraryViewModel(repository, ImportBookUseCase(repository))
+        downloadManager = FakeDownloadManager()
+        viewModel = LibraryViewModel(
+            repository,
+            ImportBookUseCase(repository),
+            downloadManager,
+            StartDownloadUseCase(repository, downloadManager),
+        )
     }
 
     @After
@@ -64,13 +84,22 @@ class LibraryViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun book(id: String, title: String, author: String, addedAt: Long) = Book(
+    private fun book(
+        id: String,
+        title: String,
+        author: String,
+        addedAt: Long,
+        location: String? = "/tmp/$id.epub",
+        url: String? = "https://example.com/$id.epub",
+    ) = Book(
         id = id,
         title = title,
         authors = listOf(author),
         format = BookFormat.EPUB,
-        location = "/tmp/$id.epub",
+        location = location,
         addedAtEpochMs = addedAt,
+        downloadUrl = url,
+        downloadSizeBytes = 1024,
     )
 
     @Test
@@ -132,6 +161,53 @@ class LibraryViewModelTest {
             val imported = updated.books.first { it.id !in setOf("1", "2", "3") }
             assertEquals("Мастер и Маргарита", imported.title)
             assertEquals(BookFormat.FB2, imported.format)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    // ---------- состояния загрузок и диалог ошибки ----------
+
+    @Test
+    fun `download states flow into ui state`() = runTest {
+        viewModel.uiState.test {
+            awaitItem() // initial
+            downloadManager.states.value = mapOf("1" to DownloadState.InProgress(42))
+            val updated = awaitItem()
+            assertEquals(DownloadState.InProgress(42), updated.downloadStates["1"])
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `download click retries with saved url`() = runTest {
+        // Книга из каталога без файла: retry берёт URL из сохранённых полей книги.
+        val notDownloaded = book("1", "Война и мир", "Толстой", addedAt = 300, location = null)
+        repository.upsert(notDownloaded)
+
+        viewModel.onDownloadClick(notDownloaded)
+
+        assertEquals(
+            listOf(DownloadLink("https://example.com/1.epub", BookFormat.EPUB, 1024) to "1"),
+            downloadManager.retried,
+        )
+    }
+
+    @Test
+    fun `error dialog opens dismisses and closes on retry`() = runTest {
+        viewModel.uiState.test {
+            awaitItem() // initial
+
+            viewModel.onDownloadErrorClick("1")
+            assertEquals("1", awaitItem().errorDialogBookId)
+
+            viewModel.onDismissErrorDialog()
+            assertEquals(null, awaitItem().errorDialogBookId)
+
+            // Повторный запуск загрузки закрывает диалог ошибки.
+            viewModel.onDownloadErrorClick("2")
+            awaitItem()
+            viewModel.onDownloadClick(book("1", "Война и мир", "Толстой", addedAt = 300))
+            assertEquals(null, awaitItem().errorDialogBookId)
             cancelAndIgnoreRemainingEvents()
         }
     }

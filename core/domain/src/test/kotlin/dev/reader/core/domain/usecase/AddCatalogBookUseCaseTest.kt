@@ -4,6 +4,7 @@ import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.DownloadLink
+import dev.reader.core.domain.model.DownloadState
 import dev.reader.core.domain.repo.BookRepository
 import dev.reader.core.domain.repo.CatalogRepository
 import dev.reader.core.domain.repo.DownloadManager
@@ -45,7 +46,10 @@ class AddCatalogBookUseCaseTest {
 
     private class FakeDownloadManager : DownloadManager {
         val enqueued = mutableListOf<Pair<DownloadLink, String>>()
+        val retried = mutableListOf<Pair<DownloadLink, String>>()
         override fun enqueue(link: DownloadLink, bookId: String) { enqueued += link to bookId }
+        override fun retry(link: DownloadLink, bookId: String) { retried += link to bookId }
+        override fun observeStates(): Flow<Map<String, DownloadState>> = flowOf(emptyMap())
     }
 
     private val result = CatalogSearchResult(
@@ -75,6 +79,9 @@ class AddCatalogBookUseCaseTest {
         assertEquals(listOf("Пушкин А.С."), book.authors)
         assertNull(book.location)
         assertEquals(1000L, book.addedAtEpochMs)
+        // URL и размер сохраняются для retry из библиотеки.
+        assertEquals("https://example.com/book.fb2", book.downloadUrl)
+        assertEquals(512 * 1024L, book.downloadSizeBytes)
         assertEquals(listOf(book), books.saved)
         assertEquals(1, downloads.enqueued.size)
         assertEquals(book.id, downloads.enqueued.single().second)

@@ -109,5 +109,7 @@ class BookDaoTest {
         addedAtEpochMs = addedAt,
         lastOpenedAtEpochMs = null,
         progressPercent = progress,
+        downloadUrl = null,
+        downloadSizeBytes = 0,
     )
 }

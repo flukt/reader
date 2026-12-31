@@ -35,6 +35,7 @@ import dev.reader.core.domain.repo.NoteRepository
 import dev.reader.core.domain.repo.SettingsRepository
 import dev.reader.core.domain.usecase.AddCatalogBookUseCase
 import dev.reader.core.domain.usecase.ImportBookUseCase
+import dev.reader.core.domain.usecase.StartDownloadUseCase
 import dev.reader.feature.reader.BookTypefaceProvider
 import dev.reader.feature.reader.pagination.PaginationEngine
 import dev.reader.feature.reader.pagination.PaginationEngineFactory
@@ -141,4 +142,11 @@ object AppProvidersModule {
         bookRepository: BookRepository,
         metadataExtractor: BookMetadataExtractor,
     ): ImportBookUseCase = ImportBookUseCase(bookRepository, metadataExtractor)
+
+    @Provides
+    @Singleton
+    fun startDownloadUseCase(
+        bookRepository: BookRepository,
+        downloadManager: DownloadManager,
+    ): StartDownloadUseCase = StartDownloadUseCase(bookRepository, downloadManager)
 }

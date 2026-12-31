@@ -28,6 +28,9 @@ class AddCatalogBookUseCase(
             format = if (result.format == BookFormat.UNKNOWN) link.format else result.format,
             location = null, // будет заполнен после завершения загрузки
             addedAtEpochMs = nowMillis(),
+            // URL и размер сохраняются для повторной постановки загрузки (retry из библиотеки).
+            downloadUrl = link.url,
+            downloadSizeBytes = link.sizeBytes,
         )
         bookRepository.upsert(book)
         downloadManager.enqueue(link, book.id)

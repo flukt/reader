@@ -4,11 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.reader.core.domain.model.Book
+import dev.reader.core.domain.model.DownloadState
 import dev.reader.core.domain.model.LibraryQuery
 import dev.reader.core.domain.model.SortOrder
 import dev.reader.core.domain.model.apply
 import dev.reader.core.domain.repo.BookRepository
+import dev.reader.core.domain.repo.DownloadManager
 import dev.reader.core.domain.usecase.ImportBookUseCase
+import dev.reader.core.domain.usecase.StartDownloadUseCase
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -22,19 +25,32 @@ data class LibraryUiState(
     val search: String = "",
     val sort: SortOrder = SortOrder.ADDED_DESC,
     val books: List<Book> = emptyList(),
+    /** Состояния загрузок по bookId (наблюдение за работами загрузки). */
+    val downloadStates: Map<String, DownloadState> = emptyMap(),
+    /** Книга с открытым диалогом ошибки загрузки; null — диалог закрыт. */
+    val errorDialogBookId: String? = null,
 )
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val bookRepository: BookRepository,
     private val importBookUseCase: ImportBookUseCase,
+    downloadManager: DownloadManager,
+    private val startDownloadUseCase: StartDownloadUseCase,
 ) : ViewModel() {
 
     private val query = MutableStateFlow(LibraryQuery())
+    private val errorDialogBookId = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<LibraryUiState> =
-        combine(query, bookRepository.observeAll()) { q, books ->
-            LibraryUiState(search = q.search, sort = q.sort, books = books.apply(q))
+        combine(query, bookRepository.observeAll(), downloadManager.observeStates(), errorDialogBookId) { q, books, states, dialogId ->
+            LibraryUiState(
+                search = q.search,
+                sort = q.sort,
+                books = books.apply(q),
+                downloadStates = states,
+                errorDialogBookId = dialogId,
+            )
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
@@ -56,5 +72,24 @@ class LibraryViewModel @Inject constructor(
     /** Импорт книги, выбранной через SAF (внешний источник). */
     fun onImported(location: String, displayName: String) {
         viewModelScope.launch { importBookUseCase(location, displayName) }
+    }
+
+    /**
+     * Кнопка загрузки на карточке: запуск/повтор загрузки по сохранённому URL.
+     * Повторный запуск снимает диалог ошибки; иконка ошибки исчезает сама —
+     * состояние работы меняется на RUNNING и наблюдатель отдаёт его экрану.
+     */
+    fun onDownloadClick(book: Book) {
+        errorDialogBookId.value = null
+        viewModelScope.launch { startDownloadUseCase(book.id) }
+    }
+
+    /** Тап по иконке ошибки загрузки: диалог с текстом ошибки книги. */
+    fun onDownloadErrorClick(bookId: String) {
+        errorDialogBookId.value = bookId
+    }
+
+    fun onDismissErrorDialog() {
+        errorDialogBookId.value = null
     }
 }
