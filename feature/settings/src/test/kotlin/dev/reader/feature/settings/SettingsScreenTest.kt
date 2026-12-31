@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.model.DownloadLink
@@ -59,6 +60,10 @@ class SettingsScreenTest {
         }
 
         override suspend fun search(sourceId: String, query: String): List<CatalogSearchResult> = emptyList()
+
+        override suspend fun searchAuthors(sourceId: String, query: String): List<CatalogAuthor> = emptyList()
+
+        override suspend fun authorBooks(sourceId: String, authorId: String): List<CatalogSearchResult> = emptyList()
 
         override suspend fun downloadLinks(sourceId: String, externalId: String): List<DownloadLink> = emptyList()
     }

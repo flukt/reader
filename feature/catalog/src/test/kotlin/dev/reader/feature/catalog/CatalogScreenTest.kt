@@ -8,6 +8,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.model.DownloadLink
@@ -64,6 +65,19 @@ class CatalogScreenTest {
             searchError?.let { throw it }
             return searchResults
         }
+
+        override suspend fun searchAuthors(sourceId: String, query: String): List<CatalogAuthor> {
+            lastSearchSource = sourceId
+            lastSearchQuery = query
+            searchError?.let { throw it }
+            return listOf(CatalogAuthor("flibusta", "345792", "Михаил Булгаков", 12))
+        }
+
+        override suspend fun authorBooks(sourceId: String, authorId: String) = listOf(
+            CatalogSearchResult(
+                "flibusta", "/b/890864", "Мастер и Маргарита", "Михаил Булгаков", BookFormat.FB2, 3435 * 1024,
+            ),
+        )
 
         override suspend fun downloadLinks(sourceId: String, externalId: String) =
             listOf(DownloadLink("https://example.com/book.fb2", BookFormat.FB2, 512 * 1024))
@@ -162,6 +176,60 @@ class CatalogScreenTest {
 
         assertNull("Поиск с пустым запросом не должен вызываться", catalogRepo.lastSearchQuery)
         composeRule.onNodeWithText("Капитанская дочка").assertDoesNotExist()
+    }
+
+    @Test
+    fun `author mode search shows authors with book count`() {
+        setScreen()
+
+        // Переключение в режим «Авторы»: подпись поля поиска меняется.
+        composeRule.onNodeWithText("Авторы").performClick()
+        composeRule.onNodeWithText("Поиск по автору").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Поиск по автору").performTextInput("булгаков")
+        composeRule.onNodeWithText("Найти").performClick()
+
+        composeRule.onNodeWithText("Михаил Булгаков").assertIsDisplayed()
+        composeRule.onNodeWithText("12 книг").assertIsDisplayed() // 12 → форма «книг»
+        assertEquals("булгаков", catalogRepo.lastSearchQuery)
+    }
+
+    @Test
+    fun `opening author shows book list and back returns to authors`() {
+        setScreen()
+
+        composeRule.onNodeWithText("Авторы").performClick()
+        composeRule.onNodeWithText("Поиск по автору").performTextInput("булгаков")
+        composeRule.onNodeWithText("Найти").performClick()
+        composeRule.onNodeWithText("Михаил Булгаков").performClick()
+
+        // Книги автора: шапка с именем и карточка книги.
+        // (Строка «формат · размер» не ассертится: МБ форматируется через String.format
+        // с локалью устройства — в тесте недетерминированно; путь kB покрыт выше.)
+        composeRule.onNodeWithText("Книги автора: Михаил Булгаков").assertIsDisplayed()
+        composeRule.onNodeWithText("Мастер и Маргарита").assertIsDisplayed()
+
+        // Кнопка добавления доступна и для книги автора.
+        composeRule.onNodeWithText("В библиотеку").performClick()
+        composeRule.onNodeWithText("Добавлено ✓").assertIsDisplayed()
+
+        // Назад — снова выдача поиска по авторам.
+        composeRule.onNodeWithText("← Назад").performClick()
+        composeRule.onNodeWithText("Михаил Булгаков").assertIsDisplayed()
+        composeRule.onNodeWithText("Книги автора: Михаил Булгаков").assertDoesNotExist()
+    }
+
+    @Test
+    fun `switching mode back to books restores book search`() {
+        setScreen()
+
+        composeRule.onNodeWithText("Авторы").performClick()
+        composeRule.onNodeWithText("Книги").performClick()
+
+        // Режим книг: выдача по названию работает как раньше.
+        composeRule.onNodeWithText("Поиск книги или автора").performTextInput("пушкин")
+        composeRule.onNodeWithText("Найти").performClick()
+        composeRule.onNodeWithText("Капитанская дочка").assertIsDisplayed()
     }
 
     // ---------- настройка экрана ----------

@@ -20,6 +20,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 
 @Composable
@@ -56,16 +58,52 @@ fun CatalogScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
-                value = state.query,
-                onValueChange = viewModel::onQueryChange,
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                label = { Text("Поиск книги или автора") },
-            )
-            Button(onClick = viewModel::search, enabled = !state.isSearching) {
-                Text("Найти")
+        val author = state.selectedAuthor
+        if (author != null) {
+            // Книги открытого автора: назад — к выдаче поиска по авторам.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(onClick = viewModel::closeAuthor) { Text("← Назад") }
+                Text(
+                    "Книги автора: ${author.name}",
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            // Переключатель режима поиска: по названию книги или по авторам.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = state.searchMode == SearchMode.BOOKS,
+                    onClick = { viewModel.onSearchModeChange(SearchMode.BOOKS) },
+                    label = { Text("Книги") },
+                )
+                FilterChip(
+                    selected = state.searchMode == SearchMode.AUTHORS,
+                    onClick = { viewModel.onSearchModeChange(SearchMode.AUTHORS) },
+                    label = { Text("Авторы") },
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = state.query,
+                    onValueChange = viewModel::onQueryChange,
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    label = {
+                        Text(if (state.searchMode == SearchMode.AUTHORS) "Поиск по автору" else "Поиск книги или автора")
+                    },
+                )
+                Button(onClick = viewModel::search, enabled = !state.isSearching) {
+                    Text("Найти")
+                }
             }
         }
 
@@ -85,15 +123,73 @@ fun CatalogScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(bottom = 12.dp),
         ) {
-            items(state.results, key = { it.libraryKey() }) { result ->
-                CatalogResultItem(
-                    result = result,
-                    added = result.libraryKey() in state.addedKeys,
-                    onAdd = { viewModel.addToLibrary(result) },
-                )
+            when {
+                author != null -> items(state.authorBooks, key = { it.libraryKey() }) { result ->
+                    CatalogResultItem(
+                        result = result,
+                        added = result.libraryKey() in state.addedKeys,
+                        onAdd = { viewModel.addToLibrary(result) },
+                    )
+                }
+                state.searchMode == SearchMode.AUTHORS -> items(state.authors, key = { it.externalId }) { authorItem ->
+                    AuthorItem(
+                        author = authorItem,
+                        onClick = { viewModel.openAuthor(authorItem) },
+                    )
+                }
+                else -> items(state.results, key = { it.libraryKey() }) { result ->
+                    CatalogResultItem(
+                        result = result,
+                        added = result.libraryKey() in state.addedKeys,
+                        onAdd = { viewModel.addToLibrary(result) },
+                    )
+                }
             }
         }
     }
+}
+
+/** Карточка автора в выдаче поиска по авторам: тап открывает список его книг. */
+@Composable
+private fun AuthorItem(
+    author: CatalogAuthor,
+    onClick: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(author.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (author.bookCount > 0) {
+                    Text(
+                        bookCountLabel(author.bookCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Text("›", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+/** Русская форма множественного числа: 1 книга / 2 книги / 5 книг. */
+private fun bookCountLabel(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    val form = when {
+        mod100 in 11..14 -> "книг"
+        mod10 == 1 -> "книга"
+        mod10 in 2..4 -> "книги"
+        else -> "книг"
+    }
+    return "$count $form"
 }
 
 @Composable

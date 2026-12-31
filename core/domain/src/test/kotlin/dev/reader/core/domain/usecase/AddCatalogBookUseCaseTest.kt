@@ -37,6 +37,9 @@ class AddCatalogBookUseCaseTest {
     ) : CatalogRepository {
         override suspend fun sources() = emptyList<dev.reader.core.domain.model.CatalogSource>()
         override suspend fun search(sourceId: String, query: String) = emptyList<CatalogSearchResult>()
+        override suspend fun searchAuthors(sourceId: String, query: String) =
+            emptyList<dev.reader.core.domain.model.CatalogAuthor>()
+        override suspend fun authorBooks(sourceId: String, authorId: String) = emptyList<CatalogSearchResult>()
         override suspend fun downloadLinks(sourceId: String, externalId: String) = links
     }
 

@@ -2,6 +2,7 @@ package dev.reader.app.catalog
 
 import dev.reader.catalog.bind.Bind
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.model.DownloadLink
@@ -40,6 +41,38 @@ class GoCatalogBackend @Inject constructor(
         withContext(Dispatchers.IO) {
             urlApplier.applyIfNeeded()
             val array = JSONArray(Bind.search(sourceId, query))
+            (0 until array.length()).map { i ->
+                val obj = array.getJSONObject(i)
+                CatalogSearchResult(
+                    sourceId = obj.getString("source"),
+                    externalId = obj.getString("id"),
+                    title = obj.getString("title"),
+                    author = obj.optString("author", ""),
+                    format = parseFormat(obj.optString("format")),
+                    sizeBytes = obj.optLong("size", 0L),
+                )
+            }
+        }
+
+    override suspend fun searchAuthors(sourceId: String, query: String): List<CatalogAuthor> =
+        withContext(Dispatchers.IO) {
+            urlApplier.applyIfNeeded()
+            val array = JSONArray(Bind.searchAuthors(sourceId, query))
+            (0 until array.length()).map { i ->
+                val obj = array.getJSONObject(i)
+                CatalogAuthor(
+                    sourceId = obj.getString("source"),
+                    externalId = obj.getString("id"),
+                    name = obj.getString("name"),
+                    bookCount = obj.optInt("bookCount", 0),
+                )
+            }
+        }
+
+    override suspend fun authorBooks(sourceId: String, authorId: String): List<CatalogSearchResult> =
+        withContext(Dispatchers.IO) {
+            urlApplier.applyIfNeeded()
+            val array = JSONArray(Bind.authorBooks(sourceId, authorId))
             (0 until array.length()).map { i ->
                 val obj = array.getJSONObject(i)
                 CatalogSearchResult(

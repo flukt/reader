@@ -3,6 +3,7 @@ package dev.reader.feature.catalog
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.repo.CatalogRepository
@@ -14,11 +15,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+/** Режим поиска: по названию книги или по авторам. */
+enum class SearchMode { BOOKS, AUTHORS }
+
 data class CatalogUiState(
     val sources: List<CatalogSource> = emptyList(),
     val selectedSourceId: String? = null,
     val query: String = "",
+    val searchMode: SearchMode = SearchMode.BOOKS,
     val results: List<CatalogSearchResult> = emptyList(),
+    /** Авторы, найденные в режиме [SearchMode.AUTHORS]. */
+    val authors: List<CatalogAuthor> = emptyList(),
+    /** Открытый автор: его книги показываются вместо результатов поиска. */
+    val selectedAuthor: CatalogAuthor? = null,
+    val authorBooks: List<CatalogSearchResult> = emptyList(),
     val isSearching: Boolean = false,
     val error: String? = null,
     /** Ключи уже добавленных в библиотеку результатов ("sourceId:externalId"). */
@@ -50,11 +60,35 @@ class CatalogViewModel @Inject constructor(
     }
 
     fun onSourceSelected(id: String) {
-        _uiState.update { it.copy(selectedSourceId = id, results = emptyList(), error = null) }
+        _uiState.update {
+            it.copy(
+                selectedSourceId = id,
+                results = emptyList(),
+                authors = emptyList(),
+                selectedAuthor = null,
+                authorBooks = emptyList(),
+                error = null,
+            )
+        }
     }
 
     fun onQueryChange(query: String) {
         _uiState.update { it.copy(query = query) }
+    }
+
+    /** Переключение режима поиска сбрасывает предыдущую выдачу. */
+    fun onSearchModeChange(mode: SearchMode) {
+        if (mode == _uiState.value.searchMode) return
+        _uiState.update {
+            it.copy(
+                searchMode = mode,
+                results = emptyList(),
+                authors = emptyList(),
+                selectedAuthor = null,
+                authorBooks = emptyList(),
+                error = null,
+            )
+        }
     }
 
     fun search() {
@@ -65,12 +99,54 @@ class CatalogViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isSearching = true, error = null) }
             try {
-                val results = catalogRepository.search(sourceId, state.query)
-                _uiState.update { it.copy(isSearching = false, results = results) }
+                when (state.searchMode) {
+                    SearchMode.BOOKS -> {
+                        val results = catalogRepository.search(sourceId, state.query)
+                        _uiState.update {
+                            it.copy(
+                                isSearching = false,
+                                results = results,
+                                authors = emptyList(),
+                                selectedAuthor = null,
+                                authorBooks = emptyList(),
+                            )
+                        }
+                    }
+                    SearchMode.AUTHORS -> {
+                        val authors = catalogRepository.searchAuthors(sourceId, state.query)
+                        _uiState.update {
+                            it.copy(
+                                isSearching = false,
+                                results = emptyList(),
+                                authors = authors,
+                                selectedAuthor = null,
+                                authorBooks = emptyList(),
+                            )
+                        }
+                    }
+                }
             } catch (e: Exception) {
                 _uiState.update { it.copy(isSearching = false, error = e.message ?: "Ошибка поиска") }
             }
         }
+    }
+
+    /** Открывает список книг автора (заменяет выдачу поиска). */
+    fun openAuthor(author: CatalogAuthor) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSearching = true, error = null) }
+            try {
+                val books = catalogRepository.authorBooks(author.sourceId, author.externalId)
+                _uiState.update { it.copy(isSearching = false, selectedAuthor = author, authorBooks = books) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isSearching = false, error = e.message ?: "Не удалось загрузить книги автора") }
+            }
+        }
+    }
+
+    /** Возврат от книг автора к выдаче поиска по авторам. */
+    fun closeAuthor() {
+        _uiState.update { it.copy(selectedAuthor = null, authorBooks = emptyList()) }
     }
 
     /** Добавляет найденную книгу в библиотеку и ставит на скачивание. */

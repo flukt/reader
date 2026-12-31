@@ -2,6 +2,7 @@ package dev.reader.core.data.download
 
 import dev.reader.core.domain.model.Book
 import dev.reader.core.domain.model.BookFormat
+import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.model.DownloadLink
@@ -206,6 +207,8 @@ class DownloadCoordinatorTest {
 
         override suspend fun sources(): List<CatalogSource> = emptyList()
         override suspend fun search(sourceId: String, query: String): List<CatalogSearchResult> = emptyList()
+        override suspend fun searchAuthors(sourceId: String, query: String): List<CatalogAuthor> = emptyList()
+        override suspend fun authorBooks(sourceId: String, authorId: String): List<CatalogSearchResult> = emptyList()
         override suspend fun downloadLinks(sourceId: String, externalId: String): List<DownloadLink> {
             calls += sourceId to externalId
             return links
