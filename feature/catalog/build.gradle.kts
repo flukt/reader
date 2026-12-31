@@ -66,7 +66,7 @@ dependencies {
 // Юнит-тесты release-варианта дублируют debug — пропускаем.
 tasks.matching { it.name == "testReleaseUnitTest" }.configureEach { enabled = false }
 
-// Гейт покрытия: минимум от замеренного базиса (этап 9.2), повышаем по мере роста тестов.
+// Гейт покрытия: минимумы — ratchet после UI-тестов (этап 9.6), повышаем по мере роста тестов.
 kover {
     reports {
         verify {
@@ -74,7 +74,7 @@ kover {
                 bound {
                     coverageUnits = CoverageUnit.LINE
                     aggregationForGroup = AggregationType.COVERED_PERCENTAGE
-                    minValue = 25
+                    minValue = 86
                 }
             }
         }

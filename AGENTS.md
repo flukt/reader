@@ -37,6 +37,7 @@ ai/sherpa-tts        — локальный синтез речи sherpa-onnx v2
 
 # Тесты
 ./gradlew testDebugUnitTest            # Kotlin unit-тесты всех модулей
+./gradlew test koverVerify             # + гейт покрытия Kover (per-module минимумы, ratchet)
 cd catalog-go && go test ./...         # Go-тесты
 cd catalog-go && go vet ./...          # линтер Go
 
@@ -44,12 +45,28 @@ cd catalog-go && go vet ./...          # линтер Go
 make docker-build
 make docker-test
 
+# Быстрый прогон гейта в готовом образе reader/build с кэшами (без пересборки образа):
+docker run --rm --network=host --memory=4g \
+  -v "$PWD:/src" \
+  -v "$HOME/.cache/reader-gradle:/root/.gradle" \
+  -v "$HOME/.cache/reader-robolectric:/root/.m2" \
+  -v "$HOME/.cache/reader-fetchcontent:/tmp/reader-fetchcontent" \
+  -w /src reader/build \
+  ./gradlew --no-daemon --max-workers=2 --no-parallel test koverVerify
+
 # Шрифты из коробки
 ./scripts/fetch-fonts.sh
 
 # Нативные .so sherpa-onnx + модель TTS MMS-rus (для флейвора full)
 ./scripts/fetch-sherpa.sh
 ```
+
+UI-тесты Compose и тесты Room — на **Robolectric** (JVM), внутри того же Docker-гейта:
+эмулятор не нужен. Экраны рендерятся через `createComposeRule()` с реальным ViewModel
+на фейках; `testReleaseUnitTest` в UI-модулях отключён (дублирует debug). Robolectric
+скачивает android-all jar (~150 МБ) в `~/.m2` при первом прогоне — для группы
+`org.robolectric` в `settings.gradle.kts` подключено зеркало Google Maven Central
+(central отдаёт 429 на большие jar-и); не удаляй его.
 
 Локальная сборка требует JDK 17, Android SDK (ANDROID_HOME), Go 1.26+ и gomobile
 (`go install golang.org/x/mobile/cmd/gomobile@v0.0.0-20261210021432-8278c22f72ca && gomobile init`;
