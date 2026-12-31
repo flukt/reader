@@ -38,6 +38,19 @@ android {
         }
     }
 
+    // Сужение ABI для APK «на железо»: ./gradlew assembleDebug -PreaderAbi=arm64-v8a
+    // (значение — список через запятую). Без свойства сборка не меняется: universal APK.
+    providers.gradleProperty("readerAbi").orNull?.let { abis ->
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include(*abis.split(",").toTypedArray())
+                isUniversalApk = false
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
