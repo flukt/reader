@@ -1,13 +1,16 @@
 package dev.reader.feature.settings
 
 import dev.reader.core.designsystem.theme.ReaderThemeId
+import dev.reader.core.domain.model.AppUpdateInfo
 import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.model.DownloadLink
 import dev.reader.core.domain.model.ReaderSettings
+import dev.reader.core.domain.repo.AppInstaller
 import dev.reader.core.domain.repo.CatalogRepository
 import dev.reader.core.domain.repo.SettingsRepository
+import dev.reader.core.domain.repo.UpdateRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,7 +20,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -50,6 +55,23 @@ class SettingsViewModelTest {
         override suspend fun downloadLinks(sourceId: String, externalId: String): List<DownloadLink> = emptyList()
     }
 
+    private class FakeUpdateRepository(
+        private val info: AppUpdateInfo? = null,
+        private val failure: Exception? = null,
+    ) : UpdateRepository {
+        override suspend fun checkForUpdate(): AppUpdateInfo {
+            failure?.let { throw it }
+            return requireNotNull(info) { "FakeUpdateRepository: результат не задан" }
+        }
+    }
+
+    private class FakeAppInstaller : AppInstaller {
+        val installed = mutableListOf<String>()
+        override suspend fun install(apkUrl: String) {
+            installed += apkUrl
+        }
+    }
+
     private val flibusta = CatalogSource("flibusta", "Flibusta", "https://flibusta.site")
     private val zlibrary = CatalogSource("zlibrary", "Z-Library", "https://z-library.sk")
 
@@ -70,9 +92,16 @@ class SettingsViewModelTest {
         settings: ReaderSettings = ReaderSettings(),
         sources: List<CatalogSource> = listOf(flibusta, zlibrary),
         sourcesFailure: Exception? = null,
+        updateRepo: UpdateRepository = FakeUpdateRepository(AppUpdateInfo(false, "v0.0.1", null)),
+        installer: AppInstaller = FakeAppInstaller(),
     ): SettingsViewModel {
         settingsRepo = FakeSettingsRepository(settings)
-        return SettingsViewModel(settingsRepo, FakeCatalogRepository(sources, sourcesFailure))
+        return SettingsViewModel(
+            settingsRepo,
+            FakeCatalogRepository(sources, sourcesFailure),
+            updateRepo,
+            installer,
+        )
     }
 
     @Test
@@ -164,5 +193,56 @@ class SettingsViewModelTest {
 
         assertEquals("Go-слой недоступен", vm.uiState.value.error)
         assertEquals(emptyList<CatalogSource>(), vm.uiState.value.catalogSources)
+    }
+
+    // ---------- обновления приложения ----------
+
+    @Test
+    fun `update check without new release shows latest version message`() = runTest {
+        val vm = newViewModel(updateRepo = FakeUpdateRepository(AppUpdateInfo(false, "v0.0.1", null)))
+
+        vm.onCheckUpdates()
+
+        val state = vm.uiState.value
+        assertFalse(state.updateChecking)
+        assertFalse(state.updateAvailable)
+        assertEquals("Установлена последняя версия", state.updateMessage)
+    }
+
+    @Test
+    fun `update check with newer release enables install`() = runTest {
+        val installer = FakeAppInstaller()
+        val vm = newViewModel(
+            updateRepo = FakeUpdateRepository(AppUpdateInfo(true, "v0.0.2", "https://example.com/app.apk")),
+            installer = installer,
+        )
+
+        vm.onCheckUpdates()
+        assertTrue(vm.uiState.value.updateAvailable)
+        assertEquals("Доступна версия v0.0.2", vm.uiState.value.updateMessage)
+
+        vm.onInstallUpdate()
+        assertEquals(listOf("https://example.com/app.apk"), installer.installed)
+        assertFalse(vm.uiState.value.updateInstalling)
+    }
+
+    @Test
+    fun `update check failure shows error message`() = runTest {
+        val vm = newViewModel(updateRepo = FakeUpdateRepository(failure = IllegalStateException("network")))
+
+        vm.onCheckUpdates()
+
+        assertEquals("Не удалось проверить обновления", vm.uiState.value.updateMessage)
+        assertFalse(vm.uiState.value.updateAvailable)
+    }
+
+    @Test
+    fun `install without prior check does nothing`() = runTest {
+        val installer = FakeAppInstaller()
+        val vm = newViewModel(installer = installer)
+
+        vm.onInstallUpdate()
+
+        assertEquals(emptyList<String>(), installer.installed)
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -95,6 +96,14 @@ fun SettingsScreen(
                     onTranslationLanguageChange = viewModel::onTranslationLanguageChange,
                 )
             }
+            UpdatesSection(
+                checking = state.updateChecking,
+                available = state.updateAvailable,
+                installing = state.updateInstalling,
+                message = state.updateMessage,
+                onCheck = viewModel::onCheckUpdates,
+                onInstall = viewModel::onInstallUpdate,
+            )
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -279,6 +288,50 @@ private fun CatalogSourceItem(
             singleLine = true,
             label = { Text("Базовый URL (пусто — по умолчанию)") },
             placeholder = { Text(source.defaultBaseUrl, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        )
+    }
+}
+
+// ---------- секция «Обновления» ----------
+
+/**
+ * Проверка обновлений по релизам GitHub: кнопка «Проверить обновления» превращается
+ * в «Обновить», если найдена новая версия; под кнопкой — сообщение (доступна версия,
+ * установлена последняя или ошибка проверки/установки).
+ */
+@Composable
+private fun UpdatesSection(
+    checking: Boolean,
+    available: Boolean,
+    installing: Boolean,
+    message: String?,
+    onCheck: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    SectionTitle("Обновления")
+
+    val busy = checking || installing
+    Button(
+        onClick = if (available) onInstall else onCheck,
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            when {
+                checking -> "Проверка…"
+                installing -> "Загрузка…"
+                available -> "Обновить"
+                else -> "Проверить обновления"
+            },
+        )
+    }
+
+    if (message != null) {
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 8.dp),
         )
     }
 }

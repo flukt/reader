@@ -11,13 +11,16 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import dev.reader.core.domain.model.AppUpdateInfo
 import dev.reader.core.domain.model.CatalogAuthor
 import dev.reader.core.domain.model.CatalogSearchResult
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.model.DownloadLink
 import dev.reader.core.domain.model.ReaderSettings
+import dev.reader.core.domain.repo.AppInstaller
 import dev.reader.core.domain.repo.CatalogRepository
 import dev.reader.core.domain.repo.SettingsRepository
+import dev.reader.core.domain.repo.UpdateRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -66,6 +69,23 @@ class SettingsScreenTest {
         override suspend fun authorBooks(sourceId: String, authorId: String): List<CatalogSearchResult> = emptyList()
 
         override suspend fun downloadLinks(sourceId: String, externalId: String): List<DownloadLink> = emptyList()
+    }
+
+    private class FakeUpdateRepository(
+        private val info: AppUpdateInfo? = null,
+        private val failure: Exception? = null,
+    ) : UpdateRepository {
+        override suspend fun checkForUpdate(): AppUpdateInfo {
+            failure?.let { throw it }
+            return requireNotNull(info) { "FakeUpdateRepository: результат не задан" }
+        }
+    }
+
+    private class FakeAppInstaller : AppInstaller {
+        val installed = mutableListOf<String>()
+        override suspend fun install(apkUrl: String) {
+            installed += apkUrl
+        }
     }
 
     private val flibusta = CatalogSource("flibusta", "Flibusta", "https://flibusta.site")
@@ -165,6 +185,45 @@ class SettingsScreenTest {
         assertEquals("en", settingsRepo.current.translationTargetLanguage)
     }
 
+    // ---------- обновления приложения ----------
+
+    @Test
+    fun `updates section shows check button initially`() {
+        setScreen()
+
+        // Секция внизу прокручиваемой колонки: прокрутка к кнопке перед проверкой.
+        composeRule.onNodeWithText("Проверить обновления").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `newer release turns button into update and shows version message`() {
+        setScreen(updateInfo = AppUpdateInfo(true, "v0.0.2", "https://example.com/app.apk"))
+
+        composeRule.onNodeWithText("Проверить обновления").performScrollTo().performClick()
+
+        // Кнопка стала «Обновить», под ней — сообщение с версией.
+        composeRule.onNodeWithText("Обновить").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Доступна версия v0.0.2").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `no update shows latest version message under button`() {
+        setScreen(updateInfo = AppUpdateInfo(false, "v0.0.1", null))
+
+        composeRule.onNodeWithText("Проверить обновления").performScrollTo().performClick()
+
+        composeRule.onNodeWithText("Установлена последняя версия").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `update check failure shows error message`() {
+        setScreen(updateFailure = IllegalStateException("network"))
+
+        composeRule.onNodeWithText("Проверить обновления").performScrollTo().performClick()
+
+        composeRule.onNodeWithText("Не удалось проверить обновления").performScrollTo().assertIsDisplayed()
+    }
+
     // ---------- настройка экрана ----------
 
     private fun setScreen(
@@ -172,9 +231,16 @@ class SettingsScreenTest {
         sources: List<CatalogSource> = listOf(flibusta, zlibrary),
         sourcesFailure: Exception? = null,
         aiAvailable: Boolean = false,
+        updateInfo: AppUpdateInfo? = null,
+        updateFailure: Exception? = null,
     ) {
         settingsRepo = FakeSettingsRepository(settings)
-        val viewModel = SettingsViewModel(settingsRepo, FakeCatalogRepository(sources, sourcesFailure))
+        val viewModel = SettingsViewModel(
+            settingsRepo,
+            FakeCatalogRepository(sources, sourcesFailure),
+            FakeUpdateRepository(updateInfo, updateFailure),
+            FakeAppInstaller(),
+        )
         composeRule.setContent {
             SettingsScreen(aiAvailable = aiAvailable, viewModel = viewModel)
         }

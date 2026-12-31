@@ -4,10 +4,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.reader.core.designsystem.theme.ReaderThemeId
+import dev.reader.core.domain.model.AppUpdateInfo
 import dev.reader.core.domain.model.CatalogSource
 import dev.reader.core.domain.model.ReaderSettings
+import dev.reader.core.domain.repo.AppInstaller
 import dev.reader.core.domain.repo.CatalogRepository
 import dev.reader.core.domain.repo.SettingsRepository
+import dev.reader.core.domain.repo.UpdateRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,16 +24,27 @@ data class SettingsUiState(
     val catalogSources: List<CatalogSource> = emptyList(),
     val isLoadingSources: Boolean = false,
     val error: String? = null,
+    /** Секция «Обновления»: идёт проверка / есть новая версия / идёт установка APK. */
+    val updateChecking: Boolean = false,
+    val updateAvailable: Boolean = false,
+    val updateInstalling: Boolean = false,
+    /** Сообщение под кнопкой обновлений: доступна/последняя версия или ошибка. */
+    val updateMessage: String? = null,
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val catalogRepository: CatalogRepository,
+    private val updateRepository: UpdateRepository,
+    private val appInstaller: AppInstaller,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
+
+    /** Последний результат проверки — нужен URL APK для установки. */
+    private var lastUpdateInfo: AppUpdateInfo? = null
 
     init {
         viewModelScope.launch {
@@ -100,5 +114,49 @@ class SettingsViewModel @Inject constructor(
 
     private fun updateSettings(transform: (ReaderSettings) -> ReaderSettings) {
         viewModelScope.launch { settingsRepository.update(transform) }
+    }
+
+    // ---------- обновления приложения ----------
+
+    /** Проверка релизов GitHub: есть ли версия новее установленной. */
+    fun onCheckUpdates() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateChecking = true, updateMessage = null) }
+            try {
+                val info = updateRepository.checkForUpdate()
+                lastUpdateInfo = info
+                _uiState.update {
+                    it.copy(
+                        updateChecking = false,
+                        updateAvailable = info.updateAvailable,
+                        updateMessage = when {
+                            !info.updateAvailable -> "Установлена последняя версия"
+                            info.apkUrl == null -> "Вышла версия ${info.latestVersion}, но APK в релизе нет"
+                            else -> "Доступна версия ${info.latestVersion}"
+                        },
+                    )
+                }
+            } catch (e: Exception) {
+                // Сеть/GitHub недоступны — сообщение под кнопкой, экран не роняем.
+                lastUpdateInfo = null
+                _uiState.update {
+                    it.copy(updateChecking = false, updateAvailable = false, updateMessage = "Не удалось проверить обновления")
+                }
+            }
+        }
+    }
+
+    /** Скачать APK последней проверки и запустить системный установщик. */
+    fun onInstallUpdate() {
+        val apkUrl = lastUpdateInfo?.apkUrl ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(updateInstalling = true) }
+            try {
+                appInstaller.install(apkUrl)
+                _uiState.update { it.copy(updateInstalling = false) }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(updateInstalling = false, updateMessage = "Не удалось установить обновление") }
+            }
+        }
     }
 }
