@@ -32,3 +32,7 @@ dependencies {
 
     testImplementation(libs.junit)
 }
+
+// Гейт покрытия не задаётся: модуль состоит из вендоренного стороннего кода
+// (com.k2fsa.sherpa.onnx.Tts.kt, Apache 2.0) и кода, зависимого от нативной
+// библиотеки sherpa-onnx и модели TTS — на JVM он не тестируется.

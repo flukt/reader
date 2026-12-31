@@ -1,3 +1,6 @@
+import kotlinx.kover.gradle.plugin.dsl.AggregationType
+import kotlinx.kover.gradle.plugin.dsl.CoverageUnit
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
@@ -62,3 +65,18 @@ dependencies {
 // в release-варианте его нет и намеренно (не тащим тестовую активность в release-APK).
 // Юнит-тесты release-варианта дублируют debug — пропускаем.
 tasks.matching { it.name == "testReleaseUnitTest" }.configureEach { enabled = false }
+
+// Гейт покрытия: минимум от замеренного базиса (этап 9.2), повышаем по мере роста тестов.
+kover {
+    reports {
+        verify {
+            rule("Минимальное покрытие строк") {
+                bound {
+                    coverageUnits = CoverageUnit.LINE
+                    aggregationForGroup = AggregationType.COVERED_PERCENTAGE
+                    minValue = 25
+                }
+            }
+        }
+    }
+}

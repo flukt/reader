@@ -1,3 +1,6 @@
+import kotlinx.kover.gradle.plugin.dsl.AggregationType
+import kotlinx.kover.gradle.plugin.dsl.CoverageUnit
+
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
@@ -54,4 +57,19 @@ dependencies {
 
     // Robolectric: Room-тесты на настоящем SQLite внутри JVM-гейта (без эмулятора).
     testImplementation(libs.robolectric)
+}
+
+// Гейт покрытия: минимум от замеренного базиса (этап 9.2), повышаем по мере роста тестов.
+kover {
+    reports {
+        verify {
+            rule("Минимальное покрытие строк") {
+                bound {
+                    coverageUnits = CoverageUnit.LINE
+                    aggregationForGroup = AggregationType.COVERED_PERCENTAGE
+                    minValue = 50
+                }
+            }
+        }
+    }
 }
