@@ -107,12 +107,11 @@ fun ReaderScreen(
     var noteDraftQuote by remember { mutableStateOf<String?>(null) }
 
     // Позиции блоков на странице в координатах окна — для маркеров выделения;
-    // координаты корня вычитаются при размещении оверлея.
+    // координаты корня вычитаются при размещении оверлея. Сброс не нужен: позиции
+    // перезаписываются колбэками размещения при каждой раскладке текущей страницы,
+    // а selection очищается при смене страницы/главы (старые индексы не читаются).
     val blockOffsets = remember { mutableStateOf(mapOf<Int, Offset>()) }
     var rootWindowOffset by remember { mutableStateOf(Offset.Zero) }
-    LaunchedEffect(state.page?.chapterId, state.currentPageIndex) {
-        blockOffsets.value = emptyMap()
-    }
 
     LaunchedEffect(bookId) {
         viewModel.onBookOpened(bookId)
@@ -201,31 +200,36 @@ fun ReaderScreen(
                 },
             )
 
-            when {
-                state.error != null -> ErrorContent(state.error!!)
-                state.isLoading -> LoadingContent()
-                state.fixedMode -> FixedPageContent(
-                    pageIndex = state.currentPageIndex,
-                    pageCount = state.pageCount,
-                    widthPx = widthPx,
-                    heightPx = heightPx,
-                    renderPage = viewModel::renderFixedPage,
-                    onPrevTap = viewModel::prevPage,
-                    onNextTap = viewModel::nextPage,
-                )
-                state.page == null -> EmptyPageContent()
-                else -> PageContent(
-                    page = state.page!!,
-                    fontFamilyId = fontFamilyId,
-                    fontScale = fontScale,
-                    selection = state.selection,
-                    ttsHighlight = state.ttsHighlight,
-                    onBlockTap = { placedIndex, x, y -> viewModel.onTap(placedIndex, x, y) },
-                    onBlockLongPress = { placedIndex, x, y -> viewModel.onTextLongPress(placedIndex, x, y) },
-                    onBlockPositioned = { index, offset ->
-                        blockOffsets.value = blockOffsets.value + (index to offset)
-                    },
-                )
+            // Контент занимает всё пространство между шапкой и навигацией. weight(1f),
+            // а не fillMaxSize: в Column fillMaxSize-ребёнок забирает весь остаток места
+            // и вытесняет PageControls за нижний край (нулевая высота панели навигации).
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    state.error != null -> ErrorContent(state.error!!)
+                    state.isLoading -> LoadingContent()
+                    state.fixedMode -> FixedPageContent(
+                        pageIndex = state.currentPageIndex,
+                        pageCount = state.pageCount,
+                        widthPx = widthPx,
+                        heightPx = heightPx,
+                        renderPage = viewModel::renderFixedPage,
+                        onPrevTap = viewModel::prevPage,
+                        onNextTap = viewModel::nextPage,
+                    )
+                    state.page == null -> EmptyPageContent()
+                    else -> PageContent(
+                        page = state.page!!,
+                        fontFamilyId = fontFamilyId,
+                        fontScale = fontScale,
+                        selection = state.selection,
+                        ttsHighlight = state.ttsHighlight,
+                        onBlockTap = { placedIndex, x, y -> viewModel.onTap(placedIndex, x, y) },
+                        onBlockLongPress = { placedIndex, x, y -> viewModel.onTextLongPress(placedIndex, x, y) },
+                        onBlockPositioned = { index, offset ->
+                            blockOffsets.value = blockOffsets.value + (index to offset)
+                        },
+                    )
+                }
             }
 
             // Ошибка озвучки: ненавязчивая плашка над навигацией, закрывается крестиком.
