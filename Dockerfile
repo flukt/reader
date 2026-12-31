@@ -25,8 +25,9 @@ ENV DEBIAN_FRONTEND=noninteractive
 # gcc + libc6-dev нужны хостовому `go test -race` (race-детектор требует cgo и C-компилятор);
 # с появлением gcc Go включает cgo по умолчанию, поэтому заголовки glibc обязательны.
 # ccache — кэш объектных файлов нативной сборки llama.cpp (см. READER_NATIVE_CCACHE ниже).
+# bzip2 — распаковка .tar.bz2 в scripts/fetch-sherpa.sh (нативные .so + модель TTS).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        wget unzip git curl ca-certificates cmake ninja-build pkg-config gcc libc6-dev ccache \
+        wget unzip git curl ca-certificates cmake ninja-build pkg-config gcc libc6-dev ccache bzip2 \
     && rm -rf /var/lib/apt/lists/*
 
 # Включаем ccache для нативной сборки (CMakeLists читает эту переменную).
