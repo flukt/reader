@@ -15,7 +15,7 @@
 | 8 | Библиотека: поиск | ✅ | `LibraryViewModel.onSearchChange` + доменная фильтрация; тесты |
 | 9 | Библиотека: сортировка по авторам | ✅ | `SortOrder.AUTHOR_ASC/DESC` (+ по названию/дате); тесты `LibrarySortingTest`, `LibraryViewModelTest` |
 | 10 | Добавление книг из внешних источников | ✅ | SAF-импорт (`ImportBookUseCase`) + открытие импортированных книг (кэш-копия content-URI → файл, `ContentUriCache`); извлечение метаданных при импорте (`BookMetadataExtractor` → лёгкий путь парсеров: EPUB OPF / FB2 description; fallback на имя файла); тесты |
-| 11 | Поиск по базам flibusta.site / z-library.sk / libgen.gl | ✅ | Go-адаптеры + httpclient + bind-тесты на фикстурах реальных страниц (`catalog-go/internal/*/testdata/`): flibusta/libgen.gl сверены с живым сайтом (30.12.2026), z-library — по Wayback-снапшотам + детект WAF DiamWall (живая проверка отложена) |
+| 11 | Поиск по базам flibusta.site / z-library.sk / libgen.gl | ✅ | Go-адаптеры + httpclient + bind-тесты на фикстурах реальных страниц (`catalog-go/internal/*/testdata/`): flibusta/libgen.gl сверены с живым сайтом (30.12.2026), z-library — по Wayback-снапшотам + детект WAF DiamWall (живая проверка отложена). Флибуста: поиск по авторам — опциональные интерфейсы `AuthorSearcher`/`AuthorBooksProvider` (zlibrary/libgen не поддерживают, в UI понятная ошибка); в каталоге переключатель «Книги \| Авторы», тап по автору открывает книги со страницы `/a/<ID>` |
 | 12 | Добавить автора/книгу из каталога в библиотеку и скачать | ✅ | `AddCatalogBookUseCase` + `DownloadWorker`/`DownloadCoordinator`/`BookDownloader` (core:data): resume через Range/.part, распаковка однофайлового zip (fb2 от flibusta), прогресс через WorkManager, перерешение ссылки при HTML-ответе; тесты на MockWebServer. Отображение статуса загрузки в UI библиотеки — следующий шаг |
 | 13 | Подключаемая читалка на локальной LLM | ✅ | `LlmProvider`/фабрики, RemoteLlmProvider (SSE) с тестами; LocalLlamaProvider + JNI-слой llama.cpp v1.2.0 (externalNativeBuild, ABI arm64/x86_64, pull-based стриминг, отмена, maxTokens); тесты на фейках `LlamaNative`. GPU-оффлоад и chat-template — отдельные работы |
 | 14 | Платформа Android | ✅ | minSdk 26 / target 35, Compose |
@@ -51,3 +51,9 @@
    SQLite. Per-module пороги Kover от замеренного базиса (9.2), ratchet после UI-тестов
    (9.6). Тесты нашли и починили два бага вёрстки читалки (PageControls с нулевой высотой,
    гонка сброса позиций блоков — см. коммит 9.4).
+10. ✅ Поиск по авторам (флибуста): в Go — опциональные интерфейсы `AuthorSearcher`/
+    `AuthorBooksProvider` (type assertion в bind; zlibrary/libgen не трогаем), парсеры
+    секции писателей выдачи и страницы `/a/<ID>` (основной список — поддерево формы
+    POST, боковые блоки со ссылками на книги отбрасываются). В Kotlin — `CatalogAuthor`,
+    методы порта `CatalogRepository`, в экране каталога режимы «Книги | Авторы» и
+    drill-down книг автора с возвратом к выдаче.
